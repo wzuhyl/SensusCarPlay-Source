@@ -66,8 +66,38 @@ VoCao 文档报告了高德原生仪表导航、转向卡和 ETA 的实车验证
 
 ## 4. 本地验证记录
 
-* macOS ARM 主机执行 `tests/run.sh`，39 项中 38 项通过。唯一失败是 `tests/bluetooth.cpp` 第 87 行的蓝牙时序断言，单独提取 CN 1.0.34 原始源码重新编译后复现相同失败。
-* clang ASan / UBSan 并发音频、仪表配置、960 × 720 像素输出及模拟手机的仪表测试覆盖仪表描述、首帧后的三次重发、两档缩放与反向恢复。
-* Qt 5.1 接口检查与 Qt 6.10 预览通过。使用仓库指定的 Zig 0.17.1 构建成功，生成 WinCE ARM 应用包。
+* macOS ARM 主机复跑 `tests/run.sh`，40 项中 39 项通过。唯一失败是 `tests/bluetooth.cpp` 第 87 行的蓝牙时序断言，单独提取 CN 1.0.34 原始源码重新编译后复现相同失败。
+* clang ASan / UBSan 并发音频、仪表配置、960 × 720 像素输出、EGLImage 解码缓冲、模拟手机的默认仪表和实时缩放测试，以及新增的发送超时回归测试全部通过。
+* Qt 5.1 接口检查、Qt 6.10 预览、普通与 packed NV12 shader 离屏像素检查均通过。使用仓库指定的 Zig 0.17.1 构建成功，生成 WinCE ARM 应用包。
 
 版本号为 1.0.34-beta-cn，作为开发分支等待实车测试和后续发布。
+
+## 5. CN 1.0.35 与上游 1.0.21 跟进记录（2027-01-01）
+
+CN [v1.0.35-beta-cn](https://github.com/LuSuAllen/SensusCarPlay-CN/releases/tag/v1.0.35-beta-cn) 的提交为 `e15de8e`，与 1.0.34 的共同祖先是 1.0.32 显示优化提交 `90def8c`。两条开发链各有独立修复。因此从 1.0.34 的现有音频与断线修复链中选择适用的源码变更。
+
+| 1.0.35 来源 | 本分支处置 |
+|---|---|
+| [`b12630c`](https://github.com/LuSuAllen/SensusCarPlay-CN/commit/b12630c) EGLImage 中控直通显示 | 已移植。保留 NV12 像素校验和 CPU 回退，修复该提交中 EGLImage 路径恢复未保存的 Qt 纹理绑定问题。960×720 仪表继续使用现有像素输出。待实车确认帧率。 |
+| [`8af4ac9`](https://github.com/LuSuAllen/SensusCarPlay-CN/commit/8af4ac9) 发送超时和会话来源 | 已移植。设置两秒发送期限，事件加密发送失败结束会话，仪表和中控数据流限制为会话手机，共用已有 H.264 尺寸解析器。保留 CN 1.0.34 的有线 2.2 秒 / 无线 5 秒判定。 |
+| [`d1c285c`](https://github.com/LuSuAllen/SensusCarPlay-CN/commit/d1c285c) 异常过滤及仪表保护 | 已移植。崩溃处理过滤普通异常，恢复音源列表，仪表连续两次中断启动后才停用。 |
+| [`7fa941e`](https://github.com/LuSuAllen/SensusCarPlay-CN/commit/7fa941e) 接收器清理与独立日志线程 | 已移植解码器退出后停止维持旧地图及接收器启动时清理遗留音频状态。孤儿接收器恢复和异步日志导出可以后续独立跟进。 |
+| `c2562c9`、`023bccf` 音频对齐、失败恢复和借用声音归还 | CN 1.0.34 的 `c87c736` 已包含对应音频改动。本分支的混音缓冲修复继续适用。 |
+| [`e15de8e`](https://github.com/LuSuAllen/SensusCarPlay-CN/commit/e15de8e) 方向盘确认键接听 / 挂断 | 值得后续移植并实车验证通话状态与媒体键切换。 |
+| `74eb00e`、`db372ae`、`d7afe50` | 后续可分别跟进自启动的重复验证、原车关闭自动 CarPlay 时的启动请求，以及停止自动导出车机程序和导航内存的行为。 |
+| `80f3a6f` 清理未参与编译的第三方文件 | 优先级低，迁移时应核对 CN 自有的 CarLife 探测依赖。 |
+
+上游最新发布 [v1.0.21-beta](https://github.com/klusekP/SensusCarPlay-Source/releases/tag/v1.0.21-beta) 与 `main` 一致（`f1b470d`，2027-01-01 09:59 UTC）。相对 1.0.20，值得安排如下后续适配。
+
+* 日夜模式（[#54](https://github.com/klusekP/SensusCarPlay-Source/pull/54)）读取车机实时日夜信号，连续三秒稳定后向手机发送 `setNightMode` / `uiAppearanceUpdate`。仪表主题在连接时声明，CN 的本地外观主题目前只作用于自己的界面。可优先结合现有外观设置适配真实 CarPlay 主题，并验证高德导航卡日夜表现。
+* 半屏 / 全屏平滑切换（[#42](https://github.com/klusekP/SensusCarPlay-Source/pull/42)）让解码帧带有区域标记，在手机新布局到达前显示旧画面并过渡。适合在 EGLImage 实车验证后迁移，需要兼容 CN 1.0.34 的 Home 和触摸确认逻辑。
+* 从 CarPlay 图标直接进入设置（[#53](https://github.com/klusekP/SensusCarPlay-Source/pull/53)），后台维持投屏。可以改善调节音频和仪表时的操作，CN 已有从图标返回主页的入口。
+* IHU 3.1 已获得 Homebrew 安装支持，发布依据包括三辆车的反馈。主要面向 IHU 3.1 车辆。
+* 1.0.20 的仪表歌曲名称、专辑及封面使用特定 DiPO / DIMManager 版本的原厂显示接口，适宜在道路信息和 ETA 布局实车稳定后独立验证。方向盘长按语音键调用 Siri 的相关路径已经存在于 CN。
+
+尚未合并的上游工作也值得关注。
+
+* [#55 独立导航音量](https://github.com/klusekP/SensusCarPlay-Source/pull/55) 是最相关的草案。IHU 3.2 实车验证了普通 Notice + RG Output2 + 本地淡出与恢复；其测试覆盖无 `unduckAudio`、输出拒绝、阻塞和重连。CN 1.0.34 已采用相近的路径并保留四档媒体压低量，可继续关注草案中的失败恢复行为。
+* [#43 有线重连](https://github.com/klusekP/SensusCarPlay-Source/pull/43) 提出六次有界重试、退避与会话状态同步，有独立策略测试，待上游整合和实车验证。
+* [#61 DiPO 兼容](https://github.com/klusekP/SensusCarPlay-Source/pull/61) 扩展校验值 `0x0F5D5C05`，与歌曲显示相关的模拟用例已通过，完整实车报告待确认。应根据具体车机校验值决定适配。
+* [#56 仅仪表模式](https://github.com/klusekP/SensusCarPlay-Source/pull/56) 在接收中控流的同时延迟解码和显示，方便保留原车中控界面。主机测试通过，待真实车辆验证。

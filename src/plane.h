@@ -1,4 +1,5 @@
 #pragma once
+#include "fault.h"
 // The map on the driver display, in memory of its own. After plane.c of SensusAndroidAutoPlus by
 // aaayd (GPL-3.0), whose way this is, with its numbers and its precautions.
 //
@@ -55,7 +56,8 @@ static bool keep(const wchar_t *what,const void *from,U n) {
     return ok;
 }
 static void forget(const wchar_t *what) { wchar_t w[340]; name(w,what); DeleteFileW(w); }
-static void mark(bool on) { if(on==marked) return; marked=on; if(on) keep(L"plane.try","1",1); else forget(L"plane.try"); }
+// How many starts in a row have ended before the map had settled, as a digit. One may be the car that was switched off
+static void mark(bool on,Byte n='1') { if(on==marked) return; marked=on; if(on) keep(L"plane.try",&n,1); else forget(L"plane.try"); }
 
 // ---- the display's registers
 static bool get(U number,U &value) { DWORD got=0; return f.control(driver,Read,&number,4,&value,4,&got,0) && got==4; }
@@ -123,7 +125,7 @@ static void crash() {                                     // on any thread
     const bool known=get(First,a) && get(Second,b);
     if(!known || isOurs(a) || isOurs(b)) both(cars[0],cars[1]);
 }
-static LONG onCrash(void **) { crash(); return 0; }       // the search goes on
+static LONG onCrash(void **p) { if(fault::fatal(p)) crash(); return 0; }       // the search goes on
 static void repair() {
     U was[2]={},now[2]={},a=0,b=0; Byte count=0;
     if(!there(L"plane.own")) return;
@@ -183,8 +185,10 @@ static bool open() {
     U a=0,b=0;
     if(open_) return true;
     if(stop || !lookUp()) return false;
-    if(there(L"plane.try") && !marked) { ihu_log(L"[plane] the last run ended while this was starting: it is left alone until the data are cleared"); return false; }
-    mark(true);
+    Byte tries='0';
+    if(!marked) there(L"plane.try",&tries,1);
+    if(tries>='2') { ihu_log(L"[plane] the last two runs ended while this was starting: it is left alone until the data are cleared"); return false; }
+    mark(true,(Byte)(tries+1));
     if(!rightDisplay()) return refuse(L"only the 12.3-inch driver display shows a map",0,0);
     if(stop || !openDriver()) { mark(false); return false; }
     if(!carsOwn(cars[0],cars[1],false)) return refuse(L"that is not the driver display's plane as we know it",cars[0],cars[1]);

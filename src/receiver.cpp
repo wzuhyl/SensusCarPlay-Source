@@ -131,7 +131,7 @@ static int work(bool byRadio) {
     unsigned looked=begun,nowAt=0;
     status.magic=Magic; status.run=begun; status.step=StepStart;
     if(!shared::open()) status.problem=5;
-    else { shared::clear(); shared::area->stop=shared::area->wantMain=shared::area->calls=shared::area->source=shared::area->routed=shared::area->asked=shared::area->opened=shared::area->reloaded=0; shared::area->status=status; sock::four=shared::area->air.on!=0; }
+    else { shared::clear(); shared::hush(); shared::area->stop=shared::area->wantMain=shared::area->calls=shared::area->source=shared::area->routed=shared::area->routeKnown=shared::area->asked=shared::area->opened=shared::area->reloaded=0; shared::area->status=status; sock::four=shared::area->air.on!=0; }
     if(sock::four) ihu_log(L"[receiver] without a cable");
     if(status.problem) ;
     else if(!sock::start()) status.problem=1;
@@ -187,7 +187,8 @@ static int work(bool byRadio) {
             if(session::letGo) { session::letGo=0; release::asked=1; }
             if(session::carWanted) { session::carWanted=0; __atomic_store_n(&shared::area->wentHome,shared::area->wentHome+1,__ATOMIC_RELEASE); ihu_log(L"[control] the car's icon was touched: back to the app's page"); }
             shared::area->source=quiet::source;
-            if(session::screen[1].line!=sock::None) dim::lastAt.put(session::heard);
+            // Stop keeping the last map alive after its decoder has given up.
+            if(session::screen[1].line!=sock::None && !hw::ended.get()) dim::lastAt.put(session::heard);
             status.step=status.now ? StepLive : status.joined ? StepJoined : status.phone ? StepPhone : StepWait;
             status.ms=t-begun;
             status.decoded=hw::motion.decoded.get(); status.decoder=hw::ended.get(); status.drawn=dim::drawn; status.display=dim::code;

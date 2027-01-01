@@ -12,7 +12,8 @@ static unsigned clock_=1000; DWORD GetTickCount() { return clock_; } static void
 void ihu_log(const wchar_t*,...) {} int wsprintfW(wchar_t *to,const wchar_t*,...) { *to=0; return 0; } static bool file_; HANDLE CreateFileW(const wchar_t*,DWORD,DWORD,void*,DWORD how,DWORD,HANDLE) { if(how==CREATE_ALWAYS) file_=true; return file_ ? (HANDLE)9 : INVALID_HANDLE_VALUE; }
 BOOL ReadFile(HANDLE,void*,DWORD,DWORD*,void*) { return 0; } BOOL WriteFile(HANDLE,const void*,DWORD,DWORD*,void*) { return 0; } HANDLE LoadLibraryW(const wchar_t*) { return (HANDLE)1; }
 static int opened; static int act(void*,int) { ++opened; return 0; } static void *txt(void *p,const wchar_t*) { return p; }
-void *GetProcAddressW(HANDLE,const wchar_t *n) { const std::wstring s=n; if(!s.find(L"?RequestActivate")) return (void*)act; if(!s.find(L"??0NString")) return (void*)txt; return 0; }
+static LONG (*crashed)(void**); static void *hear(DWORD,LONG(*f)(void**)) { crashed=f; return (void*)1; }
+void *GetProcAddressW(HANDLE,const wchar_t *n) { const std::wstring s=n; if(s==L"AddVectoredExceptionHandler") return (void*)hear; if(!s.find(L"?RequestActivate")) return (void*)act; if(!s.find(L"??0NString")) return (void*)txt; return 0; }
 // The HMI's memory, in words
 static std::map<unsigned,unsigned> mem; static bool may=true; static int writes;
 static BOOL rd(HANDLE,const void *a,void *to,DWORD n,DWORD *g) { assert(!(n&3)); for(unsigned i=0;i<n/4;i++) { auto m=mem.find((unsigned)(size_t)a+i*4); if(m==mem.end()) return 0; ((unsigned*)to)[i]=m->second; } *g=n; return 1; }
@@ -53,6 +54,8 @@ int main() {
         run(4000,true,1); assert(app(1)==0x61 && ours==2 && writes==1 && app(0)==1 && app(2)==9);
         // Made anew by the HMI, at another line; and at the end it is the radio's again, at once
         app(1)=9; app(3)=0x63; run(300,true,1); assert(app(3)==0x61 && ours==8 && app(1)==9); step(false,0,false); assert(app(3)==0x63 && !ours); const int w=writes; app(1)=0x61; run(9000,false,0); assert(writes==w); app(1)=9;
+        // The program dies: the radio's at once, and nothing of ours follows. Not for what a library catches itself
+        { const bool h=heard,k=noted; begin(L""); heard=h; noted=k; app(3)=0x63; at=made=lookAt=0; run(300,true,1); assert(app(3)==0x61); unsigned code=0xe06d7363; void *p[2]={&code,0}; assert(crashed); crashed(p); assert(app(3)==0x61 && ours); code=0xc0000005; crashed(p); assert(app(3)==0x63 && !ours); run(3000,true,1); assert(app(3)==0x63); dead=false; }
         // Left so by a bad end: put right at the next start
         app(3)=0x61; at=made=lookAt=0; step(false,0,false); assert(app(3)==0x63 && !ours);
     }

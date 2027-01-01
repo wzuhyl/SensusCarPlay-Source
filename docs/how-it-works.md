@@ -45,11 +45,15 @@ of two displays:
 
 The address is built from the driver display settings (section 5). With the default address the phone chooses the driver display's content itself; Google Maps brings its own picture there, with its information.
 
+The TCP send path uses non-blocking writes with a two-second limit on each write operation. A failed encrypted event send ends the session. The receiver accepts the events and picture streams only from the phone that owns the control session. The wired silence timeout is 2.2 seconds and the wireless timeout is 5 seconds.
+
 ## 4. The pictures
 
 [decoder.h](../src/decoder.h), [paint.h](../src/paint.h)
 
 Both streams are H.264 and go through the car's decoder, Renesas OpenMAX IL. The centre picture is drawn with OpenGL ES over the app's Qt window.
+
+On a supported RGX driver the centre renderer imports the decoder's padded NV12 memory as an EGLImage. The decoder retains the buffer until the GPU has finished reading it. The renderer checks imported pixels and restores Qt's texture bindings after drawing. Unsupported drivers, interrupted initial imports and failed pixel checks fall back to CPU upload. The instrument display uses packed frames for the driver's own plane.
 
 ## 5. The driver display
 
@@ -61,7 +65,7 @@ its own buffers, unseen. This way is aaayd's, from SensusAndroidAutoPlus.
 
 * The registers are changed only if they hold exactly the addresses that the radio's library gives.
 * The car's addresses are put back at the end, after a crash, and at the next start if the program could not do it any more.
-* The map goes away three seconds after the phone was last heard, so that an old map never stays in front of the driver.
+* The map goes away three seconds after the phone was last heard or its map decoder gives up. Two consecutive interrupted initializations disable the plane until its startup marker is cleared.
 
 According to aaayd, the radio once restarted a few seconds after such a map was switched on, for an unknown reason. We have not seen it.
 

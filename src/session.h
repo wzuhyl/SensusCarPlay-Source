@@ -12,6 +12,7 @@
 #include "flow.h"
 #include "icon.h"
 #include "cluster.h"
+#include "h264.h"
 namespace session {
 using sock::S; using sock::None; using sock::Address;
 using plist::Big; using plist::Ref; using plist::Node;
@@ -76,42 +77,15 @@ enum : unsigned { MostPicture=1536*1024, MostSettings=512 };
 static projection::Flow<(4u<<20)> flow;                   // the map, on its way to the decoder
 static unsigned wantMap;                            // the decoder asks for a whole picture
 alignas(8) static u8 unit[MostSettings+MostPicture];
-struct Bits {
-    const u8 *p; unsigned n,at;
-    unsigned one() { if(at>=8*n) { at++; return 0; } const unsigned b=p[at/8]>>(7-at%8)&1; at++; return b; }
-    unsigned many(unsigned k) { unsigned v=0; while(k--) v=v<<1|one(); return v; }
-    unsigned ue() { unsigned z=0; while(z<31 && at<8*n && !one()) z++; return (1u<<z)-1+many(z); }
-    int se() { const unsigned v=ue(); return v&1 ? (int)(v/2+1) : -(int)(v/2); }
-};
-// The size of the picture out of a sequence parameter set
+// The size of the picture out of a sequence parameter set, which comes without a start code.
 static bool size(const u8 *s,unsigned n,unsigned &w,unsigned &h) {
-    static u8 raw[256];
-    unsigned k=0;
-    for(unsigned i=1;i<n && k<sizeof raw;i++) if(!(i>2 && s[i]==3 && !s[i-1] && !s[i-2])) raw[k++]=s[i];
-    Bits b={raw,k,0};
-    const unsigned profile=b.many(8);
-    b.many(16); b.ue();
-    unsigned chroma=1;
-    if(profile==100 || profile==110 || profile==122 || profile==244 || profile==44 || profile==83 || profile==86 || profile==118 || profile==128) {
-        chroma=b.ue(); if(chroma==3) b.one();
-        b.ue(); b.ue(); b.one();
-        if(b.one()) for(unsigned i=0;i<(chroma==3?12u:8u);i++) if(b.one()) { int last=8,next=8; for(unsigned j=0;j<(i<6?16u:64u);j++) { if(next) next=(last+b.se()+256)%256; if(next) last=next; } }
-    }
-    b.ue();
-    const unsigned order=b.ue();
-    if(!order) b.ue(); else if(order==1) { b.one(); b.se(); b.se(); const unsigned c=b.ue(); for(unsigned i=0;i<c && i<256;i++) b.se(); }
-    b.ue(); b.one();
-    w=(b.ue()+1)*16; h=(b.ue()+1)*16;
-    const unsigned frames=b.one();
-    if(!frames) { h*=2; b.one(); }
-    b.one();
-    if(b.one()) {
-        const unsigned x=chroma==1||chroma==2?2:1,y=(chroma==1?2:1)*(frames?1:2);
-        const unsigned l=b.ue(),r=b.ue(),t=b.ue(),d=b.ue();
-        if((l+r)*x>=w || (t+d)*y>=h) return false;
-        w-=(l+r)*x; h-=(t+d)*y;
-    }
-    return b.at<=8*k && w<=4096 && h<=4096;
+    static u8 coded[3+MostSettings]={0,0,1};
+    if(n>MostSettings) return false;
+    memcpy(coded+3,s,n);
+    const auto z=projection::pictureSize(coded,3+n);
+    if(!z.w || !z.h) return false;
+    w=(unsigned)z.w; h=(unsigned)z.h;
+    return true;
 }
 static void viewConfig(const u8 *header);
 struct Stream {
@@ -372,8 +346,8 @@ static bool answer(S to,pairing::Cipher &c,const Request &r,unsigned code,const 
     t.add("Content-Length: "); t.add(n); t.add("\r\n\r\n");
     return send(to,c,t,body,n);
 }
-static struct { S line; pairing::Cipher c; u8 box[32768],plain[65536]; unsigned n,pn,cseq; u8 shared[32]; bool wanted; } events;
-static void endEvents() { sock::close(events.line); events.line=None; events.n=events.pn=0; events.c.on=false; events.wanted=false; }
+static struct { S line; pairing::Cipher c; u8 box[32768],plain[65536]; unsigned n,pn,cseq; u8 shared[32]; bool wanted,stuck; } events;
+static void endEvents() { sock::close(events.line); events.line=None; events.n=events.pn=0; events.c.on=false; events.wanted=events.stuck=false; }
 // On the events socket an iPhone may omit CSeq. Count every POST, including
 // HID and key frames. Keep timed-out slots for late replies. If the queue fills,
 // trust only explicit numbers until the next connection.
@@ -398,11 +372,13 @@ static struct {
     }
 } replies;
 static bool postEvent(Node *r) {
-    if(events.line==None) return false;
+    if(events.line==None || events.stuck) return false;
     static Text t; t.n=0;
     const unsigned n=w.finish(r,message,sizeof message);
     t.add("POST /command RTSP/1.0\r\nContent-Type: "); t.add(ListType); t.add("\r\nContent-Length: "); t.add(n); t.add("\r\nCSeq: "); t.add(++events.cseq); t.add("\r\n\r\n");
-    if(!n || !send(events.line,events.c,t,message,n)) return false;
+    if(!n) return false;
+    // After a failed encrypted send the record sequence can no longer be reused.
+    if(!send(events.line,events.c,t,message,n)) { events.stuck=true; return false; }
     if(offerTile) replies.sent(events.cseq);
     return true;
 }
@@ -646,7 +622,7 @@ static void onEvents() {
     Request r; unsigned taken; int e;
     while((e=parse(events.plain,events.pn,r,taken))==1) {
         if(begins(r.method,r.methodSize,"RTSP/") || begins(r.method,r.methodSize,"HTTP/")) { resize.reply(r); if(!begins(r.path,r.pathSize,"200")) ihu_log(L"[events] the phone refuses a command: %u%u%u",r.pathSize>2?r.path[0]-'0':0,r.pathSize>2?r.path[1]-'0':0,r.pathSize>2?r.path[2]-'0':0); }
-        else answer(events.line,events.c,r,200,0,0,0);
+        else if(!answer(events.line,events.c,r,200,0,0,0)) { events.stuck=true; break; }
         memmove(events.plain,events.plain+taken,events.pn-taken); events.pn-=taken;
     }
     if(e<0) endEvents();
@@ -1006,7 +982,7 @@ static void step(unsigned ms) {
     // A cable that is pulled out says nothing. The phone answers for the clock every second;
     // wired, two missed answers are enough, while a wireless link may pause longer.
     const unsigned silent=shared::area && shared::area->air.on ? 5000 : 2200;
-    if(owner && t-heard>silent) { ihu_log(L"[session] the phone is silent"); owner->end(); }
+    if(owner && (events.stuck || t-heard>silent)) { ihu_log(L"[session] %s",events.stuck ? L"the events line cannot send" : L"the phone is silent"); owner->end(); }
     for(Line &l:lines) if(l.line!=None && &l!=owner && t-l.heardAt>30000) { ihu_log(L"[control] an idle line is closed"); l.end(); }
     if(n<=0) { resize.step(); return; }
     // What is open first: a new line may take the place of an old one.
@@ -1029,6 +1005,8 @@ static void step(unsigned ms) {
         const S s=sock::accept(door[i],from);
         if(s==None) continue;
         sock::direct(s);
+        // Events and video streams must belong to the authenticated phone, as the sound already does.
+        if(i!=Control && (!owner || !sock::same(from,owner->from))) { ihu_log(L"[net] a line from another device is refused"); sock::close(s); continue; }
         if(i==Control) {
             Line *l=0;
             for(Line &k:lines) if(k.line==None) l=&k;

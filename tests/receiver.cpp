@@ -58,7 +58,7 @@ static int w_from(unsigned s,void *p,int n,int,void *a,int*) { sockaddr_in6 i; s
 static unsigned short bonjour; static int asks; static unsigned long e_echo(HANDLE,DWORD to,const void*,WORD n,const void*,void *r,DWORD,DWORD ms) { assert(n==8 && (to&0xffffff)==0x37a8c0); usleep(1000); auto *w=(unsigned*)r; w[0]=to; w[1]=0; if(to>>24==13 || to>>24==1) return 1; w[1]=11010; return 0; } static HANDLE e_open() { return (HANDLE)0x71; } static BOOL e_close(HANDLE h) { assert(h==(HANDLE)0x71); return 1; }
 static unsigned e_none(void*,unsigned*) { return 1; }
 static int w_to(unsigned s,const void *p,int n,int,const void *a,int) { sockaddr_in6 o; there(a,o); if(air) { auto &f=(sockaddr_in&)o; if(ntohs(f.sin_port)==5353) { ++asks; const unsigned ip=ntohl(f.sin_addr.s_addr); assert(ip>>8==0xc0a837 || ip==0xe00000fb || ip==0x7f000001); if(ip!=0xc0a8370d && ip!=0x7f000001) return n; f.sin_port=htons(bonjour); f.sin_addr.s_addr=htonl(INADDR_LOOPBACK); } } return (int)sendto((int)s,p,(size_t)n,0,(sockaddr*)&o,air?16:28); }
-static int w_close(unsigned s) { return close((int)s); } static int w_control(unsigned s,long c,unsigned *on) { assert(c==(long)0x8004667e); const int f=fcntl((int)s,F_GETFL); return fcntl((int)s,F_SETFL,*on?f|O_NONBLOCK:f&~O_NONBLOCK); } static int w_option(unsigned,int,int,const void*,int) { return 0; } static int w_error() { return errno==EINPROGRESS?10035:errno; }
+static int w_close(unsigned s) { return close((int)s); } static int w_control(unsigned s,long c,unsigned *on) { assert(c==(long)0x8004667e); const int f=fcntl((int)s,F_GETFL); return fcntl((int)s,F_SETFL,*on?f|O_NONBLOCK:f&~O_NONBLOCK); } static int w_option(unsigned,int,int,const void*,int) { return 0; } static int w_error() { return errno==EINPROGRESS || errno==EAGAIN || errno==EWOULDBLOCK ? 10035 : errno; }
 static int refs; static bool announced,seen,resolved,addressed,recorded; static int listed,which,announces,addresses; static DWORD shownFor; static std::vector<std::string> numbers;
 static int w_select(int,void *r,void *w,void*,const void *t) { auto tv=(const int*)t; fd_set a,b; FD_ZERO(&a); FD_ZERO(&b); int top=0; auto s=(sock::Set*)r,x=(sock::Set*)w; sock::Set pretended={}; const bool finder=s && s->count && s->s[0]>=1000;
     if(finder) { Sleep(100); for(unsigned i=0;i<s->count;i++) { unsigned k=s->s[i]-1000; if((k==1 && !announced) || (k==2 && !seen && GetTickCount()>9000) || (k==3 && !resolved) || (k==4 && !addressed) || (k==5 && listed<2) || (k==6 && !recorded)) pretended.s[pretended.count++]=s->s[i]; } *s=pretended; return (int)s->count; }
@@ -96,6 +96,22 @@ static HANDLE t_memory(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*) { SetLastE
 void *GetProcAddressW(HANDLE,const wchar_t *n) { static const std::map<std::wstring,void*> f={{L"??0QCoreApplication@@QAA@AAHPAPADH@Z",(void*)q_make},{L"?exec@QCoreApplication@@SAHXZ",(void*)q_loop},{L"SetFilePointer",(void*)SetFilePointer},{L"CreateFileMappingW",(void*)t_memory},{L"MapViewOfFile",(void*)t_view},{L"MoveFileW",(void*)MoveFileW},{L"DeviceIoControl",(void*)ctl},{L"CreateToolhelp32Snapshot",(void*)t_snap},{L"CloseToolhelp32Snapshot",(void*)t_close},{L"Process32First",(void*)t_proc},{L"Process32Next",(void*)t_proc},{L"Module32First",(void*)t_mod},{L"Module32Next",(void*)t_mod},{L"ReadProcessMemory",(void*)t_read},{L"OpenProcess",(void*)t_open},{L"CeSetThreadPriority",(void*)t_close},{L"AddVectoredExceptionHandler",(void*)t_close},{L"WriteProcessMemory",(void*)t_read},{L"IsBadReadPtr",(void*)t_close},{L"FreeLibrary",(void*)t_close},{L"LoadLibraryExW",(void*)t_load},{L"CeGenRandom",(void*)rnd},{L"WSAStartup",(void*)w_start},{L"socket",(void*)w_open},{L"bind",(void*)w_bind},{L"listen",(void*)w_listen},{L"accept",(void*)w_accept},{L"connect",(void*)w_connect},{L"recv",(void*)w_recv},{L"send",(void*)w_send},{L"recvfrom",(void*)w_from},{L"sendto",(void*)w_to},{L"closesocket",(void*)w_close},{L"select",(void*)w_select},{L"ioctlsocket",(void*)w_control},{L"setsockopt",(void*)w_option},{L"WSAGetLastError",(void*)w_error},{L"getsockopt",(void*)w_state},{L"DNSServiceRegister",(void*)d_an},{L"DNSServiceBrowse",(void*)d_br},{L"DNSServiceResolve",(void*)d_re},{L"DNSServiceGetAddrInfo",(void*)d_ad},{L"DNSServiceRefSockFD",(void*)d_so},{L"DNSServiceProcessResult",(void*)d_pr},{L"DNSServiceRefDeallocate",(void*)d_cl},{L"IcmpCreateFile",(void*)e_open},{L"IcmpSendEcho",(void*)e_echo},{L"IcmpCloseHandle",(void*)e_close},{L"GetAdaptersInfo",(void*)e_none},{L"GetTcpTable",(void*)e_none},{L"FwpmEngineOpen0",(void*)f_open},{L"FwpmEngineClose0",(void*)f_close},{L"FwpmSubLayerAdd0",(void*)f_layer},{L"FwpmFilterAdd0",(void*)f_add}}; auto i=f.find(n); if(i==f.end()) { std::wstring w=n; assert(w.rfind(L"NGFX",0)==0 || w[0]==L'?' || w.rfind(L"egl",0)==0 || w.rfind(L"OMX",0)==0 || w.rfind(L"gl",0)==0); return 0; } return i->second; }
 static int w_state(unsigned s,int a,int b,void *v,int *n) { assert(a==0xffff && b==0x1007); socklen_t k=4; int r=getsockopt((int)s,SOL_SOCKET,SO_ERROR,v,&k); *n=4; return r; }
 int main(int c,char **v) {
+    if(c>1 && !strcmp(v[1],"send-timeout")) {
+        assert(sock::start());
+        int pair[2]; assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+        const int small=4096;
+        assert(!setsockopt(pair[0],SOL_SOCKET,SO_SNDBUF,&small,sizeof small));
+        const char text[]="hello"; char received[sizeof text];
+        assert(sock::putAll(pair[0],text,sizeof text));
+        assert(recv(pair[1],received,sizeof received,MSG_WAITALL)==sizeof received && !memcmp(text,received,sizeof text));
+        // Nobody is reading the other end. A partial send must time out and leave the socket blocking.
+        Bytes many(1<<20,1); const unsigned start=GetTickCount();
+        assert(!sock::putAll(pair[0],many.data(),(unsigned)many.size()));
+        const unsigned elapsed=GetTickCount()-start;
+        assert(elapsed>=sock::PutMost-100 && elapsed<sock::PutMost+1000);
+        assert(!(fcntl(pair[0],F_GETFL)&O_NONBLOCK));
+        close(pair[0]); close(pair[1]); puts("OK"); return 0;
+    }
     if(c>1 && !strcmp(v[1],"service")) {
         // Started by the radio: when the radio ends the Qt service, the whole receiver goes with it, not only the Qt loop.
         static wchar_t radio[]=L"0x00000005 0x000000ea";

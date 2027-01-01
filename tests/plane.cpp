@@ -56,6 +56,11 @@ int main() {
     assert(give(60)); { const U p[2]={plane::phys[0],plane::phys[1]}; disk[L"\\a\\data\\plane.own"]=std::string((const char*)p,8); plane::repair(); assert(cars() && !disk.count(own) && !disk.count(L"\\a\\data\\plane.fix")); }
     assert(give(61) && !cars()); handler(0); assert(cars() && !give(62) && cars() && plane::close() && memory.empty()); plane::stop=0;
     // Two repairs that did not come back, and a start that did not
-    disk[own]="12345678"; disk[L"\\a\\data\\plane.fix"]="\2"; const int w=writes; plane::repair(); assert(!disk.count(own) && writes==w); disk[tried]="1"; assert(!give(1) && cars() && writes==w); disk.clear(); assert(give(1) && plane::close());
+    disk[own]="12345678"; disk[L"\\a\\data\\plane.fix"]="\2"; const int w=writes; plane::repair(); assert(!disk.count(own) && writes==w); disk[tried]="2"; assert(!give(1) && cars() && writes==w); disk.clear();
+    // The car was switched off before the map had settled: once more. A second time in a row it is left alone
+    disk[tried]="1"; assert(give(1) && disk[tried]=="2"); for(int i=0;i<30;i++) assert(give(1)); assert(!disk.count(tried) && plane::close()); disk.clear();
+    // A library throws and catches something: the map stays. An access violation is the end
+    { unsigned code=0xe06d7363; void *p[2]={&code,0}; assert(give(1)); handler(p); assert(!cars() && give(2)); code=0x406d1388; handler(p); assert(!cars() && give(2)); code=0xc0000005; handler(p); assert(cars() && !give(3) && plane::close()); plane::stop=0; disk.clear(); }
+    assert(give(1) && plane::close());
     auto p=picture(1,1,1); const auto z=std::chrono::steady_clock::now(); assert(give(1)); for(int i=0;i<200;i++) plane::paint(0,p.data(),34,380); wprintf(L"a picture takes %.2f ms here\n",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-z).count()/200); plane::close(); fflush(stdout); puts("OK");
 }

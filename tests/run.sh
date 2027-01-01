@@ -22,7 +22,7 @@ run voice-notice "$T/voice" notice
 run voice-nav "$T/voice" nav
 run voice-cleanup "$T/voice" cleanup
 run voice-parallel-mix "$T/voice" parallel-mix
-for way in programs service yes no silent lost; do run receiver-$way "$T/receiver" $way; done
+for way in programs service yes no silent lost send-timeout; do run receiver-$way "$T/receiver" $way; done
 run phone "$P" tests/phone.py "$T/host" "$T"
 run preview "$P" preview.py --test
 run qml51 "$P" tests/qml51.py

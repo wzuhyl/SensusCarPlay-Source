@@ -1,4 +1,5 @@
 #pragma once
+#include "fault.h"
 // While the phone is with us, the radio's own CarPlay waits for it in vain and after 20 seconds
 // puts "Apple CarPlay connection error" on the screen. That program, DiPO.exe, has a switch that
 // makes it pass over such news, and uses it itself when it begins anew: one byte of its data.
@@ -119,7 +120,7 @@ static void step() {
     if(!put(1) || !look(v) || v!=1) { ihu_log(L"[quiet] the radio does not let us, error %u",GetLastError()); never=true; off(); return; }
     if(before) ++again; else { again=0; ihu_log(L"[quiet] the radio's CarPlay passes over its errors now"); }
 }
-static LONG onCrash(void**) { over=1; if(on) put(0); if(named && program) write(labelAt,0); return 0; }
+static LONG onCrash(void **p) { if(!fault::fatal(p)) return 0; over=1; if(on) put(0); if(named && program) write(labelAt,0); return 0; }
 // A run that was killed has left it on. The radio's own use of it lasts a moment only.
 static void repair() {
     unsigned char v=0,own; DWORD at; unsigned number;
