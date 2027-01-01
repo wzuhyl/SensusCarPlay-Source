@@ -41,4 +41,62 @@ for w, h, cut, low, radius in ((748, 856, 748, H, 40), (748, TH, W, TH, 33), (74
 a = draw(748, 856, 748, H, 40, True)
 assert all(abs(a(400, x)-(50 if x & 1 else 200)) <= 2 for x in range(748)), [a(400, x) for x in range(730, 748)]
 a = draw(748, 856, 747.5, H, 40, True); print('before: contrast at the right edge', abs(a(400, 740)-a(400, 741)), 'of 150')
+
+# Stand in for a native pixmap with the same four-byte texture layout.
+fragment = (base/'src/eglimage.h').read_text().split('R"GLSL(')[1].split(')GLSL"')[0]
+program = QOpenGLShaderProgram()
+assert program.addShaderFromSourceCode(QOpenGLShader.Vertex, parts[0]), program.log()
+assert program.addShaderFromSourceCode(QOpenGLShader.Fragment, fragment.replace(mediump, '').replace('highp ', '')), program.log()
+program.bindAttributeLocation('p', 0)
+assert program.link(), program.log()
+from PySide6.QtOpenGL import QOpenGLBuffer
+def packed(cut, low, pitch, mode, w, h):
+    rows = (H+31)&~31
+    data = bytearray(pitch*rows*3//2)
+    for row in range(low):
+        data[row*pitch:row*pitch+cut] = bytes([50, 90, 130, 170])*(cut//4)
+    for row in range(rows, rows+low//2):
+        data[row*pitch:row*pitch+cut] = bytes([120, 144])*(cut//2)
+    if mode == 2:
+        data[0::4], data[2::4] = data[2::4], data[0::4]
+    image = QImage(bytes(data), pitch//4, rows*3//2, pitch, QImage.Format_RGBA8888)
+    t = QOpenGLTexture(image, QOpenGLTexture.DontGenerateMipMaps)
+    filtering = QOpenGLTexture.Linear if mode else QOpenGLTexture.Nearest
+    t.setMinMagFilters(filtering, filtering)
+    t.setWrapMode(QOpenGLTexture.ClampToEdge)
+    box = QOpenGLFramebufferObject(w, h)
+    box.bind(); program.bind(); t.bind(0)
+    program.setUniformValue1i('image', 0); program.setUniformValue1i('mode', mode)
+    program.setUniformValue('extent', QVector4D(cut, low, pitch//4, rows))
+    program.setUniformValue('crop', QVector2D(cut, low))
+    program.setUniformValue('bend', QVector3D(0, 0, 1))
+    f.glViewport(0, 0, w, h)
+    corners = array.array('f', [-1, -1, 1, -1, -1, 1, 1, 1]).tobytes()
+    b = QOpenGLBuffer(); b.create(); b.bind(); b.allocate(corners, len(corners))
+    program.enableAttributeArray(0); program.setAttributeBuffer(0, 0x1406, 0, 2)
+    f.glDrawArrays(5, 0, 4)
+    if mode == 0:
+        probe = box.toImage(False)
+        if probe.format() == QImage.Format_ARGB32_Premultiplied: probe.reinterpretAsFormat(QImage.Format_ARGB32)
+        if probe.format() == QImage.Format_RGBA8888_Premultiplied: probe.reinterpretAsFormat(QImage.Format_RGBA8888)
+        box.release()
+        for row in range(8):
+            for x in range(32):
+                assert probe.pixelColor(x,row).getRgb() == ((50,90,130,170) if row<4 else (120,144,120,144)), (x, row, probe.format(), probe.pixelColor(x,row).getRgb())
+        return
+    result = box.toImage(); box.release()
+    for x in range(w):
+        u = max(0, min(cut-1, (x+.5)*cut/w-.5))
+        lo = int(u); k = u-lo
+        y = 50+40*((lo%4)*(1-k)+((lo+1)%4)*k)
+        for row in (0, h//2, h-1):
+            actual = result.pixelColor(x, row).getRgb()[:3]
+            expected = (y+22.43, y-8.67, y-14.18)
+            assert all(abs(a-e)<2 for a,e in zip(actual,expected)), (x,row,actual,expected)
+packed(748, H, 768, 0, 32, 8)
+packed(W, H, 928, 0, 32, 8)
+for mode in (1, 2):
+    packed(748, H, 768, mode, 748, H)
+    packed(748, H, 928, mode, 748, H)
+    packed(W, TH, 928, mode, 748, 397)
 print('OK')

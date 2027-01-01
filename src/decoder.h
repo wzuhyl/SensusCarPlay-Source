@@ -33,7 +33,7 @@ struct Counter {
 };
 static Counter state,fault,phase;
 struct Rect { int x,y,w,h; };
-// The decoder's thread and the one that draws exchange one tightly packed NV12 picture.
+// Exchange one NV12 picture. Only the centre screen may borrow an OMX buffer.
 struct Motion {
     enum : U { Width=960,Height=1024 };
     U vw,vh;                                              // changed only while nothing is drawn
@@ -42,23 +42,42 @@ struct Motion {
     Buffer *slots[2][32];
     alignas(8) Byte pixels[Width*Height*3/2];
     void returned(U port,Buffer *b) { for(U i=0;i<32;i++) if(slots[port][i]==b) { available[port][i].put(1); return; } }
-    bool copy(Buffer *b,U stride,U rows) {
-        if(!b->data || stride<vw || rows<vh || stride>4096 || rows>4096 || b->offset>b->capacity || b->length>b->capacity-b->offset || b->length<stride*(rows+vh/2)) return false;
-        const Byte *src=b->data+b->offset;
+    // ready: the renderer claims a new picture or borrows the last one again.
+    enum : U { Empty, Fresh, Drawing, Retained };
+    Counter copyOnly;
+    struct Frame { const Byte *y,*uv; U pitch,rows; } frame;
+    bool claim(U from,U to) {
+        return __atomic_compare_exchange_n(&ready.value,&from,to,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
+    void drain() {
+        while(ready.get() && !claim(Fresh,Empty) && !claim(Retained,Empty)) Sleep(1);
+    }
+    void pack() {
         for(U i=0;i<vh*3/2;i++) {
-            const Byte *row=src+stride*(i<vh?i:rows+i-vh);
+            const Byte *row=i<vh ? frame.y+i*frame.pitch : frame.uv+(i-vh)*frame.pitch;
             Byte *dst=pixels+vw*i;
             if(((U)(size_t)row|(U)(size_t)dst|vw)&3) memcpy(dst,row,vw);
             else copyAligned(dst,row,vw);
         }
-        ready.put(1);
+    }
+    bool publish(Buffer *b,U stride,U rows,bool borrow) {
+        if(!b->data || stride<vw || rows<vh || stride>4096 || rows>4096 || b->offset>b->capacity || b->length>b->capacity-b->offset || b->length<stride*(rows+vh/2)) return false;
+        const Byte *src=b->data+b->offset;
+        frame={src,src+stride*rows,stride,rows};
+        // Import all padded rows as four-byte texels, or use the usual packed copy.
+        if(!borrow || copyOnly.get() || stride>1024 || (stride&3) || rows>1024 || (rows&1) ||
+           ((size_t)src&15) || b->capacity-b->offset<stride*rows*3/2) {
+            pack();
+            frame={};
+        }
+        ready.put(Fresh);
         return true;
     }
 };
 static Motion motion;
 // Where the pictures come from. peek: the next one or null; w and h when it says its size,
 // begin when the decoder is to start with it. want: a picture that needs no other, please.
-struct Source { bool (*over)(); bool (*paused)(); const Byte *(*peek)(U &n,U &w,U &h,bool begin); void (*pop)(); void (*want)(); };
+struct Source { bool (*over)(); bool (*paused)(); const Byte *(*peek)(U &n,U &w,U &h,bool begin); void (*pop)(); void (*want)(); void (*clearImages)()=nullptr; };
 static Source source;
 static U event(Component*,void*,U type,U a,U b,void*) {
     if(type==0 && a==0) state.put(b);
@@ -77,11 +96,13 @@ static U give(Component *c,Buffer *b) { b->flags=b->length=b->offset=0; return c
 // Until the source pauses or the picture changes its size: 0.
 static U play(Component *c,U port[][24]) {
     U sent=0,got=0,at=0,first=0;
-    Buffer *held=0;
+    // One picture may be drawn, one held here and one still being decoded.
+    const bool borrow=source.clearImages && port[1][4]>=3;
+    Buffer *held=0,*lent=0;
     while(!source.over() && !source.paused()) {
         if(fault.get()) return fault.get();
         U err;
-        if(!motion.takes.get()) motion.ready.put(0);
+        if(!source.clearImages && !motion.takes.get()) motion.ready.put(0);
         // Only the newest picture is of use when the screen is slower. It is kept until the
         // screen has taken the one before, so a still image always ends on the last one.
         for(U k=0;k<port[1][4];k++) {
@@ -96,11 +117,16 @@ static U play(Component *c,U port[][24]) {
             }
             if((err=give(c,back))) return err;
         }
-        if(held && !motion.ready.get()) {
-            if(!motion.copy(held,port[1][14],port[1][15])) return 131;
-            Buffer *b=held;
+        // A retained picture can be redrawn by Qt until its replacement arrives.
+        if(lent && (!motion.ready.get() || (held && motion.claim(Motion::Retained,Motion::Empty)))) {
+            if((err=give(c,lent))) return err;
+            lent=0;
+        }
+        if(held && !lent && !motion.ready.get()) {
+            if(!motion.publish(held,port[1][14],port[1][15],borrow)) return 131;
+            if(motion.frame.y) lent=held;
+            else if((err=give(c,held))) return err;
             held=0;
-            if((err=give(c,b))) return err;
         }
         U size=0,w=0,h=0;
         const Byte *unit=source.peek(size,w,h,false);
@@ -193,6 +219,7 @@ static U attempt() {
     code=open(&s.c,"OMX.RENESAS.VIDEO.DECODER.H264",0,&callbacks);
     if(!code && s.c) {
         code=s.decode(motion.vw,motion.vh);
+        if(source.clearImages) { motion.drain(); source.clearImages(); } // before OMX frees the buffers
         if(!s.close() || release(s.c)) return 114;
     } else if(!code) code=115;
     U end=deinit();

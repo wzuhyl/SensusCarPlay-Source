@@ -1,4 +1,5 @@
 #pragma once
+#include "eglimage.h"
 namespace hw {
 // Called only by the direct afterRendering connection. Repaint the last
 // texture even between decoder callbacks since Qt clears its framebuffer.
@@ -21,8 +22,9 @@ static const unsigned char *fpsGlyph(char c) {
     return 0;
 }
 static U paint(bool show) {
-    static U program, overlay, tex[2], width, height;
+    static U program, packedProgram, overlay, tex[2], width, height;
     static int uCrop,uBend,uLast,uLuma,uChroma,uColor;
+    static int uPImage,uPMode,uPExtent,uPCrop,uPBend;
     bool playing=motion.active.get() && motion.takes.get() && !broken.get();
     if(!program && (!playing || !motion.ready.get())) return 0;
     static HANDLE lib=LoadLibraryW(L"libGLESv2.dll");
@@ -70,20 +72,19 @@ static U paint(bool show) {
 #undef SP_GL
 #undef SP_WIDE
     if(!playing) {
-        DeleteTextures(2,tex); DeleteProgram(program); program=0;
+        DeleteTextures(2,tex); DeleteProgram(program); program=width=0;
+        if(packedProgram) { DeleteProgram(packedProgram); packedProgram=0; }
         if(overlay) { DeleteProgram(overlay); overlay=0; }
         return 0;
     }
-    bool init=!program;
-    const U vw=motion.vw,vh=motion.vh;
-    const bool sized=init || width!=vw || height!=vh;
+    const bool init=!program;
     if(init) {
         program=CreateProgram();
         if(!program) return 135;
         const char *src[]={
             "attribute vec2 p; \n#ifdef GL_FRAGMENT_PRECISION_HIGH\nvarying highp vec2 uv,at;\n#else\nvarying mediump vec2 uv,at;\n#endif\nuniform vec2 crop; void main(){gl_Position=vec4(p,0.,1.);at=p;uv=(p*vec2(.5,-.5)+.5)*crop;}",
             // The phone sends full range, BT.601.
-            "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float; varying highp vec2 uv,at;\n#else\nprecision mediump float; varying mediump vec2 uv,at;\n#endif\n"
+            "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float; varying highp vec2 uv,at;\n#else\nprecision mediump float; varying highp vec2 uv,at;\n#endif\n"
             "uniform sampler2D luma,chroma; uniform vec3 bend; uniform vec4 last;"
             // last: the middle of the last point that is shown, of luma and of chroma. What lies behind it must not shine through
             // bend: half the width and height in radii of the corners, and one line of the screen in them; 0, 0, 1: not rounded
@@ -102,6 +103,26 @@ static U paint(bool show) {
         if(!linked) { DeleteProgram(program); program=0; return 135; }
         uCrop=GetUniformLocation(program,"crop"); uBend=GetUniformLocation(program,"bend"); uLast=GetUniformLocation(program,"last");
         uLuma=GetUniformLocation(program,"luma"); uChroma=GetUniformLocation(program,"chroma");
+        if(!motion.copyOnly.get()) {
+            const char *packedSrc[]={src[0],native::fragment};
+            packedProgram=CreateProgram();
+            if(packedProgram) {
+                for(U i=0;i<2;i++) {
+                    U shader=CreateShader(i?0x8B30:0x8B31);
+                    ShaderSource(shader,1,packedSrc+i,0); CompileShader(shader);
+                    AttachShader(packedProgram,shader); DeleteShader(shader);
+                }
+                BindAttribLocation(packedProgram,0,"p"); LinkProgram(packedProgram);
+                GetProgramiv(packedProgram,0x8B82,&linked);
+                if(!linked) { DeleteProgram(packedProgram); packedProgram=0; }
+            }
+            if(!packedProgram) native::disable(L"shader");
+            else {
+                uPImage=GetUniformLocation(packedProgram,"image"); uPMode=GetUniformLocation(packedProgram,"mode");
+                uPExtent=GetUniformLocation(packedProgram,"extent"); uPCrop=GetUniformLocation(packedProgram,"crop");
+                uPBend=GetUniformLocation(packedProgram,"bend");
+            }
+        }
         {
             const char *src[]={"attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
                 "precision mediump float; uniform vec4 color; void main(){gl_FragColor=color;}"};
@@ -115,12 +136,18 @@ static U paint(bool show) {
         }
         GenTextures(2,tex);
     }
+    const bool fresh=motion.claim(Motion::Fresh,Motion::Drawing);
+    const bool upload=fresh || motion.claim(Motion::Retained,Motion::Drawing);
+    if(!upload && !width) return 0;
+    const U vw=upload?motion.vw:width,vh=upload?motion.vh:height;
     const U texture=0xDE1, array=0x8892, unit=0x84C0;
     const DWORD paintBegan=GetTickCount();
     int viewport[4],prev,active,bound[2],buffer,align;
     GetIntegerv(0xBA2,viewport); GetIntegerv(0x8B8D,&prev);
     GetIntegerv(0x84E0,&active); GetIntegerv(0x8894,&buffer);
     GetIntegerv(0xCF5,&align); PixelStorei(0xCF5,1);
+    // Save both of Qt's texture bindings before either drawing path touches them.
+    for(U i=0;i<2;i++) { ActiveTexture(unit+i); GetIntegerv(0x8069,bound+i); }
     U caps[]={0xBE2,0xB71,0xB90,0xC11,0xB44};
     Byte enabled[5];
     for(U i=0;i<5;i++) { enabled[i]=IsEnabled(caps[i]); Disable(caps[i]); }
@@ -128,7 +155,6 @@ static U paint(bool show) {
     U keys[]={0x8622,0x8623,0x8624,0x8625,0x886A,0x889F};
     for(U i=0;i<6;i++) GetVertexAttribiv(0,keys[i],attr+i);
     GetVertexAttribPointerv(0,0x8645,&ptr);
-    UseProgram(program);
     // The compact area starts at (0,0). Some phones keep encoding the whole canvas.
     // On the whole screen exactly one point of the picture for one of the screen, as without the tile: half a point less made it soft (logi70)
     const bool small=tile.get()!=0,both=vw==shared::Canvas || small;
@@ -137,29 +163,117 @@ static U paint(bool show) {
     // The phone rounds its corners itself, 44 lines of a picture 748 wide. A little less, for the case that it does not do it in one of the layouts
     const float radius=small ? 33.f : 40.f;
     const float bend[]={both ? where.w/2/radius : 0.f,both ? where.h/2/radius : 0.f,1/radius};
-    // The IHU uses softfp. Pass a pointer so the driver and the compiler agree.
-    Uniform2fv(uCrop,1,crop); Uniform3fv(uBend,1,bend); Uniform4fv(uLast,1,last);
-    bool upload=motion.ready.get();
-    for(U i=0;i<2;i++) {
-        ActiveTexture(unit+i); GetIntegerv(0x8069,bound+i); BindTexture(texture,tex[i]);
-        U fmt=i?0x190A:0x1909;
-        if(init) {
-            Uniform1i(i?uChroma:uLuma,i);
-            for(U k=0;k<4;k++) TexParameteri(texture,0x2800+k,k<2?0x2601:0x812F);
-        }
-        if(sized) TexImage2D(texture,0,fmt,vw>>i,vh>>i,0,fmt,0x1401,0);
-        if(upload) {
-            const U rows=(small && vh==shared::MainHeight) ? (low>>i) : (vh>>i);
-            TexSubImage2D(texture,0,0,0,vw>>i,rows,fmt,0x1401,motion.pixels+i*vw*vh);
-        }
-    }
-    width=vw; height=vh;
     static const float corners[]={-1,-1,1,-1,-1,1,1,1};
     BindBuffer(array,0); EnableVertexAttribArray(0);
     VertexAttribPointer(0,2,0x1406,0,0,corners);
-    // Keep the latest texture while waiting for the phone to match the radio.
     const bool draw=show && where.w>0 && where.h>0;
-    if(draw) { Viewport(where.x,where.y,where.w,where.h); DrawArrays(5,0,4); }
+    auto direct=[&]() -> bool {
+        const auto &f=motion.frame;
+        if(!packedProgram || motion.copyOnly.get()) return false;
+        const U pitch=f.pitch;
+#define OPTIONAL(n,r,...) static auto n=(r(*)(__VA_ARGS__))GetProcAddressW(lib,L"gl" L## #n); if(!n) { native::disable(L"gl" L## #n); return false; }
+        OPTIONAL(Finish,void,void);
+        OPTIONAL(GenFramebuffers,void,int,U*);
+        OPTIONAL(DeleteFramebuffers,void,int,U*);
+        OPTIONAL(BindFramebuffer,void,U,U);
+        OPTIONAL(FramebufferTexture2D,void,U,U,U,U,int);
+        OPTIONAL(CheckFramebufferStatus,U,U);
+        OPTIONAL(ReadPixels,void,int,int,int,int,U,U,void*);
+#undef OPTIONAL
+        ActiveTexture(unit);
+        U name=0;
+        GenTextures(1,&name);
+        if(!name) { GetError(); native::disable(L"texture"); return false; }
+        BindTexture(texture,name);
+        for(U k=0;k<4;k++) TexParameteri(texture,0x2800+k,k<2?0x2601:0x812F);
+        auto image=native::acquire(lib,f);
+        bool ok=!GetError() && image;
+        UseProgram(packedProgram);
+        float extent[]={(float)vw,(float)vh,(float)(pitch/4),(float)f.rows};
+        const int area=uPExtent;
+        Uniform1i(uPImage,0);
+        // Probe each buffer twice, including after OMX has reused its memory.
+        if(ok && fresh && image->checks<2) {
+            static Byte sample[32*8*4];
+            int old=0; U target=0,fb=0;
+            GetIntegerv(0x8CA6,&old);
+            GenTextures(1,&target); GenFramebuffers(1,&fb);
+            if(target && fb) {
+                BindTexture(texture,target);
+                TexParameteri(texture,0x2801,0x2600);
+                TexImage2D(texture,0,0x1908,32,8,0,0x1908,0x1401,nullptr);
+                BindFramebuffer(0x8D40,fb);
+                FramebufferTexture2D(0x8D40,0x8CE0,texture,target,0);
+                BindTexture(texture,name);
+            }
+            ok=target && fb && CheckFramebufferStatus(0x8D40)==0x8CD5 && !GetError();
+            if(ok) {
+                // Compare exact bytes. Linear filtering can blend neighbouring texels.
+                TexParameteri(texture,0x2800,0x2600); TexParameteri(texture,0x2801,0x2600);
+                const bool dither=IsEnabled(0xBD0);
+                if(dither) Disable(0xBD0);
+                Uniform4fv(area,1,extent); Uniform1i(uPMode,0);
+                Viewport(0,0,32,8); DrawArrays(5,0,4);
+                ReadPixels(0,0,32,8,0x1908,0x1401,sample);
+                if(dither) Enable(0xBD0);
+                TexParameteri(texture,0x2800,0x2601); TexParameteri(texture,0x2801,0x2601);
+                const int match=native::compare(f,vw,vh,sample);
+                ok=!GetError() && match>=0 && (!match || !native::order || match==native::order);
+                if(ok && match) {
+                    native::order=match;
+                    ++image->checks;
+                }
+            }
+            BindFramebuffer(0x8D40,old);
+            DeleteFramebuffers(1,&fb); DeleteTextures(1,&target);
+        }
+        if(ok && native::order) {
+            Uniform1i(uPMode,native::order);
+            extent[0]=(float)cut; extent[1]=(float)low;
+            Uniform2fv(uPCrop,1,extent);
+            Uniform4fv(area,1,extent);
+            Uniform3fv(uPBend,1,bend);
+            if(draw) { Viewport(where.x,where.y,where.w,where.h); DrawArrays(5,0,4); }
+        }
+        // Never return client memory to OMX while the GPU might still read it.
+        Finish();
+        DeleteTextures(1,&name);
+        if(GetError() || !ok) {
+            native::disable(L"import, pixel check or draw");
+            native::finishTrial(false);
+            for(int i=0;i<8 && GetError();i++) {}
+            return false;
+        }
+        if(native::trial==native::Trying && draw && image->checks) {
+            native::finishTrial(true);
+            if(motion.copyOnly.get()) return false;
+            ihu_log(L"[video] EGLImage verified, stride %u rows %u order %d",pitch,f.rows,native::order);
+        }
+        return native::order!=0;
+    };
+    const bool imported=upload && motion.frame.y && direct();
+    if(imported) width=0; // the ordinary textures no longer hold the latest picture
+    else {
+        if(upload && motion.frame.y) motion.pack();
+        UseProgram(program);
+        // The IHU uses softfp. Pass a pointer so the driver and the compiler agree.
+        Uniform2fv(uCrop,1,crop); Uniform3fv(uBend,1,bend); Uniform4fv(uLast,1,last);
+        for(U i=0;i<2;i++) {
+            ActiveTexture(unit+i); BindTexture(texture,tex[i]);
+            U fmt=i?0x190A:0x1909;
+            if(!width) {
+                Uniform1i(i?uChroma:uLuma,i);
+                for(U k=0;k<4;k++) TexParameteri(texture,0x2800+k,k<2?0x2601:0x812F);
+            }
+            if(width!=vw || height!=vh) TexImage2D(texture,0,fmt,vw>>i,vh>>i,0,fmt,0x1401,0);
+            if(upload) {
+                const U rows=(small && vh==shared::MainHeight) ? (low>>i) : (vh>>i);
+                TexSubImage2D(texture,0,0,0,vw>>i,rows,fmt,0x1401,motion.pixels+i*vw*vh);
+            }
+        }
+        width=vw; height=vh;
+        if(draw) { Viewport(where.x,where.y,where.w,where.h); DrawArrays(5,0,4); }
+    }
     // The engineering badge: the framerate actually drawn, in the top right corner of the picture. Semi-transparent
     // black behind, white digits and "fps"; the QML underneath stays visible.
     if(draw && overlay && fpsShow) {
@@ -209,11 +323,9 @@ static U paint(bool show) {
     ActiveTexture(active); UseProgram(prev); PixelStorei(0xCF5,align);
     Viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
     paintMs=(int)(GetTickCount()-paintBegan);
+    if(upload) motion.ready.put(imported ? Motion::Retained : Motion::Empty);
     if(error) return error;
-    if(upload) {
-        if(draw) motion.drawn.put(motion.drawn.get()+1);
-        motion.ready.put(0);
-    }
+    if(fresh && draw) motion.drawn.put(motion.drawn.get()+1);
     return 0;
 }
 }

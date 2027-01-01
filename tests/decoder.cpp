@@ -1,6 +1,7 @@
 // src/decoder.h against a pretended decoder: pictures in, pictures out, a slow screen, another size, a pause.
 #include <ihu/ihu.h>
 #include "../src/decoder.h"
+#include "../src/eglimage.h"
 #include "../src/shared.h"
 #include <deque>
 using namespace hw;
@@ -24,6 +25,71 @@ static void engine() { while(alive) { Buffer *i=0,*o=0; { std::lock_guard<std::m
 static U o_init() { return 0; } static U o_open(Component **c,const char *n,void*,void*) { assert(!strcmp(n,"OMX.RENESAS.VIDEO.DECODER.H264")); comp.command=o_command; comp.get=o_get; comp.set=o_set; comp.alloc=o_alloc; comp.release=o_free; comp.submit=o_submit; comp.receive=o_receive; *c=&comp; ++opened; std::lock_guard<std::mutex> l(m); st=1; whole.clear(); return 0; } static U o_close(Component*) { ++closed; return 0; }
 HANDLE LoadLibraryW(const wchar_t*) { return (HANDLE)1; }
 void *GetProcAddressW(HANDLE,const wchar_t *n) { std::wstring s=n; return s==L"OMX_GetHandle"?(void*)o_open:s==L"OMX_FreeHandle"?(void*)o_close:(void*)o_init; }
+// ---- first import, with a pretended ROM and data folder
+static bool rgx,sgx,pixmap,flushed,openMark,failFlush;
+static unsigned opens,marked,lookupError=2;
+DWORD GetLastError() { return lookupError; }
+int wsprintfW(wchar_t *out,const wchar_t *fmt,...) {
+    va_list ap; va_start(ap,fmt);
+    auto base=va_arg(ap,const wchar_t*),name=va_arg(ap,const wchar_t*);
+    va_end(ap);
+    return swprintf(out,320,L"%lsdata\\%ls",base,name);
+}
+DWORD GetFileAttributesW(const wchar_t *path) {
+    const std::wstring s=path;
+    if(s==L"\\Windows\\DDI_RGX.dll") return rgx ? 0 : INVALID_FILE_ATTRIBUTES;
+    if(s==L"\\Windows\\DDI_SGX.dll") return sgx ? 0 : INVALID_FILE_ATTRIBUTES;
+    assert(false); return INVALID_FILE_ATTRIBUTES;
+}
+HANDLE FindFirstFileW(const wchar_t *path,WIN32_FIND_DATAW *f) {
+    assert(!wcscmp(path,L"\\Windows\\wsegl_usermem.dll")); *f={};
+    return pixmap ? (HANDLE)1 : INVALID_HANDLE_VALUE;
+}
+BOOL FindClose(HANDLE) { return 1; }
+HANDLE CreateFileW(const wchar_t *path,DWORD access,DWORD share,void*,DWORD how,DWORD,HANDLE) {
+    assert(!wcscmp(path,L"\\q\\data\\eglimage-try") && access==(GENERIC_READ|GENERIC_WRITE) && !share && how==OPEN_ALWAYS);
+    if(openMark) return INVALID_HANDLE_VALUE;
+    ++opens; openMark=true; flushed=false; return (HANDLE)1;
+}
+DWORD GetFileSize(HANDLE,DWORD*) { assert(openMark); return marked; }
+BOOL WriteFile(HANDLE,const void*,DWORD n,DWORD *put,void*) { assert(openMark && n==marked+1); *put=marked=n; return 1; }
+BOOL FlushFileBuffers(HANDLE) { assert(openMark); return flushed=!failFlush; }
+BOOL CloseHandle(HANDLE) { assert(openMark); openMark=false; return 1; }
+BOOL DeleteFileW(const wchar_t *path) { assert(!wcscmp(path,native::marker) && marked && !openMark); marked=0; return 1; }
+static void trials() {
+    auto begin=[] {
+        // A new process loses its handles and globals. Only the marker survives.
+        openMark=false; native::trial=native::New; motion.copyOnly.put(0);
+        native::begin(L"\\q\\");
+        return native::startTrial();
+    };
+    pixmap=true; assert(!begin());             // unknown
+    sgx=true; assert(!begin());
+    rgx=true; assert(!begin());                // ambiguous
+    sgx=false; pixmap=false; assert(!begin() && !opens);
+    pixmap=true; lookupError=5; assert(!begin()); lookupError=2; // unreadable SGX entry
+    motion.copyOnly.put(0); native::begin(L"\\q\\");
+    openMark=true; assert(!native::startTrial() && openMark); // another process won
+    failFlush=true; assert(!begin() && !marked && !openMark);
+    failFlush=false; assert(begin() && marked==1 && flushed && openMark);
+    assert(native::startTrial() && marked==1);
+    assert(begin() && marked==2 && flushed && openMark); // one interruption, retry
+    native::finishTrial(true); assert(!marked && !openMark);
+    const unsigned before=opens;
+    native::clear(); // hide and reopen after verification
+    assert(native::startTrial() && native::trial==native::Passed && opens==before);
+    native::finishTrial(false); // a later failure cannot re-arm the trial
+    assert(native::trial==native::Passed);
+    assert(begin() && marked==1); // new app, fresh count
+    assert(begin() && marked==2);
+    assert(!begin() && motion.copyOnly.get() && !openMark);
+    native::clear(); assert(marked==2 && !begin() && marked==2);
+    marked=0; // clear data
+    assert(begin() && begin()); // clean stop during the retry
+    native::clear(); assert(!marked && !openMark);
+    assert(native::startTrial() && marked==1);
+    native::clear(); assert(!marked && !openMark);
+}
 // ---- the source
 struct Unit { std::vector<Byte> d; U w,h; }; static std::deque<Unit> q; static std::mutex qm; static std::atomic<bool> stop{false},present{true}; static std::atomic<int> wants;
 static bool s_over() { return stop; } static bool s_pause() { return !motion.takes.get(); } static void s_want() { ++wants; }
@@ -31,21 +97,52 @@ static const Byte *s_peek(U &n,U &w,U &h,bool) { std::lock_guard<std::mutex> l(q
 static void s_pop() { std::lock_guard<std::mutex> l(qm); q.pop_front(); }
 static void put(Byte n,U size,U w=0,U h=0) { std::lock_guard<std::mutex> l(qm); q.push_back({std::vector<Byte>(size,n),w,h}); }
 static std::atomic<int> shown{-1},uploaded{-1},count; static std::atomic<U> shownW,delay{1};
+static std::atomic<bool> hold{false},reading{false};
 static void screen() {
     while(alive) {
-        if(!motion.takes.get() || !motion.ready.get()) { Sleep(1); continue; }
+        if(!motion.takes.get() || !motion.claim(Motion::Fresh,Motion::Drawing)) { Sleep(1); continue; }
         const U w=motion.vw,h=motion.vh;
-        const Byte n=motion.pixels[0];
-        for(U i=0;i<w*h*3/2;i++) assert(motion.pixels[i]==(i<w*h?n:(Byte)(n^0x80)));
+        const auto f=motion.frame;
+        const Byte n=f.y ? f.y[0] : motion.pixels[0];
+        reading=true;
+        while(hold) Sleep(1);
         Sleep(delay);
+        if(f.y) {
+            assert(f.pitch==((w+31)&~31u) && f.uv==f.y+f.pitch*((h+31)&~31u));
+            motion.pack(); // the very same frame is needed if the import fails
+        }
+        for(U i=0;i<w*h*3/2;i++) assert(motion.pixels[i]==(i<w*h?n:(Byte)(n^0x80)));
+        reading=false;
+        motion.ready.put(f.y ? Motion::Retained : Motion::Empty);
         if(present) { shownW=w; ++count; shown=n; }
-        motion.ready.put(0);
         uploaded=n;
     }
 }
 static void until(int n) { for(int i=0;i<4000 && shown!=n;i++) Sleep(1); assert(shown==n); }
 int main() {
-    source={s_over,s_pause,s_peek,s_pop,s_want}; motion.takes.put(1);
+    trials();
+    // Check both byte orders, ambiguous pixels and a bad sample in the UV plane.
+    motion.vw=748; motion.vh=856;
+    alignas(16) static Byte data[16+768*864*3/2];
+    memset(data,0xEE,sizeof data);
+    Buffer b={}; b.data=data; b.capacity=sizeof data; b.offset=16; b.length=b.capacity-b.offset;
+    assert(motion.publish(&b,768,864,true));
+    assert(motion.frame.y==data+16 && motion.frame.uv==data+16+768*864);
+    Byte sample[32*8*4]; memset(sample,0xEE,sizeof sample);
+    assert(native::compare(motion.frame,748,856,sample)==0);
+    data[16+768*(856/8)+4*((748/4)/64)]=23; sample[0]=23;
+    assert(native::compare(motion.frame,748,856,sample)==1);
+    sample[0]=0xEE; sample[2]=23;
+    assert(native::compare(motion.frame,748,856,sample)==2);
+    sample[600]=44;
+    assert(native::compare(motion.frame,748,856,sample)==-1);
+    motion.drain();
+    b.length=768*(864+856/2); b.capacity=b.length+b.offset;
+    assert(motion.publish(&b,768,864,true) && !motion.frame.y); // no padding for a full pixmap
+    motion.drain();
+    --b.length;
+    assert(!motion.publish(&b,768,864,true) && !motion.ready.get());
+    source={s_over,s_pause,s_peek,s_pop,s_want,native::clear}; motion.takes.put(1);
     std::thread e(engine),s(screen),d([]{ run(0); });
     put(9,40); for(int i=0;i<200 && !wants;i++) Sleep(1); Sleep(30); assert(wants && !opened);            // no beginning: left out, a whole picture asked for
     put(1,12000,64,48); for(Byte i=2;i<=40;i++) put(i,(U)i*301); until(40); assert(opened==1 && shownW==64);
@@ -73,8 +170,15 @@ int main() {
     assert(!shared::mainVideo(shared::Tile,shared::Hidden).decode);
     assert(!shared::mainVideo(shared::Tile,shared::Unknown).decode);
     assert(shared::mainVideo(shared::Whole,shared::Unknown).show);
-    assert(!move(shared::Hidden,shared::Tile)); Sleep(120); assert(closed==2 && !buffers);
-    assert(move(shared::Whole,shared::Whole)); put(92,30); put(93,77,800,shared::MainHeight); until(93); assert(opened==3);
+    // A redraw can borrow the last picture again. Pausing must wait for a draw to finish.
+    assert(motion.claim(Motion::Retained,Motion::Drawing));
+    motion.ready.put(Motion::Retained);
+    hold=true; put(92,5001);
+    for(int i=0;i<1000 && !reading;i++) Sleep(1);
+    assert(reading && motion.frame.y);
+    assert(!move(shared::Hidden,shared::Tile)); Sleep(250); assert(motion.ready.get()==Motion::Drawing && closed==1);
+    motion.copyOnly.put(1); hold=false; Sleep(120); assert(closed==2 && !buffers);
+    assert(move(shared::Whole,shared::Whole)); put(92,30); put(93,77,800,shared::MainHeight); until(93); assert(opened==3 && !motion.frame.y);
     fault.put(5); Sleep(400); put(94,77,800,shared::MainHeight); until(94); assert(opened==4 && !ended.get());              // it goes on after an error
     put(95,77,2000,856); Sleep(100); fault.put(5); Sleep(600);
     stop=true; d.join(); alive=false; e.join(); s.join(); assert(!buffers && opened==closed); puts("OK");
