@@ -151,7 +151,7 @@ CN [v1.0.35-beta-cn](https://github.com/LuSuAllen/SensusCarPlay-CN/releases/tag/
 
 共享内存布局更新为 `SensusCarPlayArea33`。实车使用此开发分支时需要同时更新包内三个可执行文件，重启旧进程。版本号仍为 1.0.34-beta-cn。
 
-## 8. 第二轮完整审查与修复（SensusBridge）
+## 8. 第二轮完整审查与修复（VoCarplay）
 
 本轮审查后修复了以下问题。各复现用例已合入 `tests/run.sh` 的正式回归入口。
 
@@ -170,6 +170,6 @@ CN [v1.0.35-beta-cn](https://github.com/LuSuAllen/SensusCarPlay-CN/releases/tag/
 
 此轮复核还发现重连尝试的四秒期限会随重试延长，以及接收器超时后清除数据可能与仍运行的进程竞争。现使用固定期限及接收器、蓝牙进程的私有锁保护数据变更。
 
-应用名为 SensusBridge，PackageID `0x000000EB`，共享内存使用 `SensusBridgeArea34`。原 CN 及上游的应用身份、设置、配对密钥和日志目录各自独立。实际车机资源仍由单个接收器使用。
+应用名为 VoCarplay，PackageID `0x000000EB`，共享内存使用 `VoCarplayArea34`。原 CN 及上游的应用身份、设置、配对密钥和日志目录各自独立。实际车机资源仍由单个接收器使用。
 
 最终在 macOS ARM64 上使用 `tests/run.sh` 重新编译并运行 **58/58 项**，包含持续媒体播放中的导航声道恢复、原驱动录音清理失败、仪表慢速绘制、视频流断线与重建、未编号回复以及会话接管的实际复现测试。测试日志未发现 ASan 或 UBSan 运行时错误。WinCE ARM Thumb 的三份程序、安装清单、共享内存标识及 Qt 界面校验通过。导航播报、高德仪表箭头与 ETA、主题切换以及车机实际性能仍待实车验证。

@@ -35,9 +35,8 @@ def check(folder):
     assert f'ViewProcessName = "{config["ViewProcess"]}"' in manifest
     assert f';erviceProcessName1 = "{config["SleepingService"]}"' in manifest
     assert not re.search(r'^ServiceProcessName[0-9]+\s*=', manifest, re.M)
-    for process in ('ViewProcess', 'SleepingService', 'BluetoothProcess'):
-        assert (folder / config[process]).is_file(), process
-    assert not list(folder.glob('SensusCarPlay*.exe'))
+    expected = {config[key] for key in ('ViewProcess', 'SleepingService', 'BluetoothProcess')}
+    assert {p.name for p in folder.glob('*.exe') if p.is_file()} == expected
 
 
 if len(sys.argv) == 2:

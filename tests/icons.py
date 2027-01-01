@@ -3,7 +3,7 @@
 The pictures in the source tree (tile.png, qml/logo.png, qml/devices.png) used to
 drift from what build.py generates, so the preview showed an old icon while the
 installed package showed another one.  This checks the pixels, not the PNG bytes.
-Run on Windows/macOS/Linux with PySide6:  python tests/icons.py
+Run on Windows/macOS/Linux with PySide6:  python tests/icons.py [package folder]
 """
 import os, sys
 from pathlib import Path
@@ -39,4 +39,11 @@ try:
     assert same(name, icon.car())
 finally:
     os.unlink(name)
+
+if len(sys.argv) == 2:
+    package = Path(sys.argv[1])
+    for name, size in [('icon', 84), ('app_pane', 84), ('mini', 80), ('tile', 176)]:
+        assert same(package/f'{name}.png', icon.draw(size))
+    assert same(package/'qml/logo.png', icon.draw(106))
+    assert same(package/'qml/devices.png', icon.devices())
 print('OK')

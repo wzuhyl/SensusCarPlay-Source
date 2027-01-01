@@ -6,8 +6,8 @@ All of this was found out on one IHU 3.2 and with one iPhone. The code is the re
 
 | | |
 |---|---|
-| `SensusBridgeReceiver.exe` | talks to the phone, decodes the map and draws it on the driver display. It goes on when the radio closes the app |
-| `SensusBridge.exe` | the app with its Qt window: decodes and draws the centre picture, passes on touches, plays and records |
+| `VoCarplayReceiver.exe` | talks to the phone, decodes the map and draws it on the driver display. It goes on when the radio closes the app |
+| `VoCarplay.exe` | the app with its Qt window: decodes and draws the centre picture, passes on touches, plays and records |
 
 They share a piece of memory ([shared.h](../src/shared.h)): the centre pictures, the finger, the sound both ways, and the state.
 
@@ -207,7 +207,7 @@ Whatever goes wrong, the app has to open again:
 - The first thing the service does is to put the line to sleep. It comes back once the app's window was seen to open while the service runs.
 - After two starts that were bad, or without that window, the switch goes off.
 - Once it has worked the line stays. If the window later does not come although the radio was asked for it, it sleeps again.
-- A file or folder on a USB stick whose name begins with `SensusBridge-off` turns it off and gets the reports.
+- A file or folder on a USB stick whose name begins with `VoCarplay-off` turns it off and gets the reports.
 
 There is a second way: an app that was in the fourth tile is opened by the radio after some 70 seconds, and listens for the phone then if the switch is on. When the phone comes and
 there is no window, QtArbiter is asked to open it.

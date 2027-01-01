@@ -434,7 +434,7 @@ QTest.qWait(40)
 header = find(root, 'header')
 assert header.isVisible() and (header.x(), header.y(), header.width(), header.height()) == (10, 200, 748, 72), (header.x(), header.y(), header.height())
 assert find(root, 'logoField').width() == 72 and find(root, 'logo').width() == 44
-assert find(root, 'headerText').property('text') == 'SensusBridge' and find(root, 'headerText').property('font').pixelSize() == 32
+assert find(root, 'headerText').property('text') == 'VoCarplay' and find(root, 'headerText').property('font').pixelSize() == 32
 root.setProperty('deviceName', 'iPhone 的 CarPlay'); QTest.qWait(20)
 assert find(root, 'headerText').property('text') == 'iPhone 的 CarPlay'
 carplay = find(root, 'carplay')

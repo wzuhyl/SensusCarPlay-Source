@@ -10,7 +10,7 @@
 //     while the service runs (autostart-ok). So a service that keeps the app from opening does it for one start at most.
 //   - After two starts that ended badly, or in which the window was not seen, the switch goes off (autostart-try counts them).
 //   - Once it has worked, the line stays; if the window later does not come although it was asked for, it sleeps again.
-//   - A file SensusBridge-off on a USB stick turns it off, without the app.
+//   - A file VoCarplay-off on a USB stick turns it off, without the app.
 namespace boot {
 enum : unsigned { Most=2, Good=30000, Fresh=1500, Gap=2500 };       // starts; ms: after which a start counts as good; how old a sign of the window may be; how long there was none before one counts as opened
 // Two threads of the service ask: each call has a place of its own

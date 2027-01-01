@@ -1,4 +1,4 @@
-// SensusBridgeReceiver.exe. No Qt. An own CarPlay receiver next to the radio's: the
+// VoCarplayReceiver.exe. No Qt. An own CarPlay receiver next to the radio's: the
 // session with the phone, the map on the driver display, and a report of how far it came. Changes
 // no files or settings of the radio; its rules in the firewall end with it.
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI), GPL-3.0-or-later.

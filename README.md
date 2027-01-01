@@ -1,8 +1,10 @@
-# SensusBridge
+# VoCarplay
+
+![VoCarplay 图标](tile.png)
 
 > 此开发分支基于 `SensusCarPlay-CN v1.0.34-beta-cn`（`9330930`），修复导航音频交接与音频流切换，统一优化仪表布局及面积缩放，移植 CN 1.0.35 的 EGLImage 和上游 1.0.21 的日夜联动、平滑切屏，并修复连接恢复、原车资源恢复及蓝牙重试问题。第二轮审查进一步修复麦克风跨会话隔离、驱动清理、主屏与仪表恢复、命令确认、导航声道恢复及安全的接收器交接。详情见 [修复记录与上游版本对照](docs/nav-audio-amap-investigation.md)，仍需实车确认。
 
-> **独立应用标识**：SensusBridge，PackageID `0x000000EB`，PartNumber `99000234AA`。可与原 CN CarPlay+（`0x000000EA`）及上游 SensusCarPlay（`0x000000E9`）共存安装。日志导出目录为 `SensusBridge`。这些应用共用车机的仪表、音频及 CarPlay 资源，切换前请停止另一应用的连接与随车启动，并退出其界面。
+> **独立应用标识**：VoCarplay，PackageID `0x000000EB`，PartNumber `99000234AA`。可与原 CN CarPlay+（`0x000000EA`）及上游 SensusCarPlay（`0x000000E9`）共存安装。日志导出目录为 `VoCarplay`。这些应用共用车机的仪表、音频及 CarPlay 资源，切换前请停止另一应用的连接与随车启动，并退出其界面。
 
 沃尔沃 Sensus 车机（IHU 3.2，Windows CE 7）上的自研 CarPlay 接收器：中控整屏 CarPlay，同时把手机地图和导航指示投到仪表盘。
 
@@ -58,7 +60,7 @@
 
 ### 先装 Homebrew（车上还没有的话）
 
-SensusBridge 推荐通过 Homebrew 应用商店安装和更新。如果车机应用列表里还没有 **Homebrew**，先装它：
+VoCarplay 推荐通过 Homebrew 应用商店安装和更新。如果车机应用列表里还没有 **Homebrew**，先装它：
 
 1. 准备一个 **FAT32** 格式的 U 盘，把 [Homebrew 官方 Release](https://github.com/aaayd/SPAppstore/releases) 中对应的安装文件复制到 U 盘**根目录**（不要放进文件夹），并移除 U 盘上其它 `.vbf` 文件。
 2. 把 U 盘插到车上，车机会提示 **Gracenote** 软件更新——那就是 Homebrew，确认安装。
@@ -69,19 +71,19 @@ SensusBridge 推荐通过 Homebrew 应用商店安装和更新。如果车机应
 
 ### 方式一：Homebrew 应用商店（推荐）
 
-SensusBridge 目前为开发分支。[spappstore.json](spappstore.json) 暂无可发布的 SensusBridge 安装包；[packages/](packages/) 内的旧包属于原项目的历史版本。
+VoCarplay 目前为开发分支。[spappstore.json](spappstore.json) 暂无可发布的 VoCarplay 安装包；[packages/](packages/) 内的旧包属于原项目的历史版本。
 
-发布独立安装包后，可在车机的 **Homebrew → Repositories → Add repository** 输入本 fork 的开发分支地址 `wzuhyl/SensusCarPlay-Source@feature/cn-1.0.34-nav-audio-cluster`，随后在 Apps 页安装包 ID 为 `0x000000EB` 的 SensusBridge。
+发布独立安装包后，可在车机的 **Homebrew → Repositories → Add repository** 输入本 fork 的开发分支地址 `wzuhyl/SensusCarPlay-Source@feature/cn-1.0.34-nav-audio-cluster`，随后在 Apps 页安装包 ID 为 `0x000000EB` 的 VoCarplay。
 
 ### 方式二：U 盘手动安装（VBF）
 
-部署包需由本分支的 `out/package` 构建，并以 `SensusBridge_v<版本>.vbf` 命名，参见 [构建与打包](docs/building.md)。发布后可使用 **Homebrew → Repositories → Install from USB** 安装。Homebrew 会读取 VBF 的应用清单并处理安装记录。
+部署包需由本分支的 `out/package` 构建，并以 `VoCarplay_v<版本>.vbf` 命名，参见 [构建与打包](docs/building.md)。发布后可使用 **Homebrew → Repositories → Install from USB** 安装。Homebrew 会读取 VBF 的应用清单并处理安装记录。
 
 ### 已安装的其他 CarPlay
 
-SensusBridge 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，首次安装需要重新设置及连接 iPhone。原有 CN 和上游的数据目录独立。
+VoCarplay 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，首次安装需要重新设置及连接 iPhone。原有 CN 和上游的数据目录独立。
 
-切换接收器前，关闭原应用的随车启动，停止连接并退出应用界面，再连接 SensusBridge。若原接收器仍运行，新的接收器将提示无法同时启动。U 盘根目录的 `SensusBridge-off.txt` 可以单独关闭 SensusBridge 的随车启动。
+切换接收器前，关闭原应用的随车启动，停止连接并退出应用界面，再连接 VoCarplay。若原接收器仍运行，新的接收器将提示无法同时启动。U 盘根目录的 `VoCarplay-off.txt` 可以单独关闭 VoCarplay 的随车启动。
 
 无 Homebrew 的历史冷启动封装属于原 CN 版本，当前 fork 未发布新的冷启动封装。
 
@@ -93,7 +95,7 @@ SensusBridge 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，�
 
 ## 使用
 
-1. 插上数据线，打开 SensusBridge（或启动后自动连接）。首次连接按提示在 iPhone 上解锁并允许 CarPlay。
+1. 插上数据线，打开 VoCarplay（或启动后自动连接）。首次连接按提示在 iPhone 上解锁并允许 CarPlay。
 2. 应用启动后会自动开始有线连接；如果没连上，点 **连接 CarPlay**，然后解锁 iPhone 并插线。
 3. 回到桌面时磁贴显示状态卡片；实时投屏时磁贴只保留小图标标题条和状态提示，点标题栏或卡片可回到全屏。车机 Home 键只会最小化到磁贴，不会自动抢回全屏；投屏中点击 iPhone 上的车辆/App 图标会打开应用主页，点「返回 CarPlay」回到投屏。
 4. 拔掉数据线约 2 秒内会判定断开并显示「已断开 / 等待重连」，重新插好并解锁 iPhone 会自动恢复；也可以点 **重新连接**。接收器停止时会先发布断开状态并限时收尾，旧接收器未退出时新连接不会直接报错。
@@ -113,7 +115,7 @@ SensusBridge 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，�
 1. 在车机设置里关闭“Apple CarPlay 自动启动”。
 2. 插上 iPhone，手动打开一次车机自带的 CarPlay。
 3. 拔掉 iPhone。
-4. 打开 SensusBridge，点击 **连接 CarPlay**。
+4. 打开 VoCarplay，点击 **连接 CarPlay**。
 5. 此时再插上 iPhone。
 
 这只是绕行办法，不一定每台车都有效。如果无效，请带上车型与年份、IHU 版本、iOS 版本，以及 **工程模式 → 保存日志到 U 盘** 的日志报告到 [本 fork](https://github.com/wzuhyl/SensusCarPlay-Source) 反馈。

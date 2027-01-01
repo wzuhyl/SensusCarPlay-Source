@@ -178,7 +178,7 @@ def main():
     ap.add_argument("--zip", required=True)
     ap.add_argument("--version", required=True, help="two uppercase letters, e.g. HZ")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--name", default="SensusBridge", help="app name used in the output name")
+    ap.add_argument("--name", default="VoCarplay", help="app name used in the output name")
     ap.add_argument("--app-version", default="0.14.6-alpha")
     a = ap.parse_args()
 

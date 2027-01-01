@@ -20,9 +20,9 @@
 | 方向盘播放/上一曲/下一曲按键 | 上游 0.17.0 起在 CarPlay 为音源时也可用；本分支未单独实车复测 |
 | 车机“CarPlay”磁贴直接打开本应用 | 上游 0.21.1 起；本分支未单独实车复测 |
 | CarPlay 里的车机图标（显示图标/名称、点击回桌面） | **待实车验证**：上游 1.0.12-beta 新增，`home.h` 读取 `\windows\initDB.dat` 的按键表识别 Home 键；识别不到时点图标无动作。这是 iPhone 屏幕 CarPlay 应用列表里的车机图标（原来是空的占位），不是车机应用列表里原车 CarPlay 旁边那个透明图标 |
-| 随车启动（工程模式里的开关） | 上游 1.0.6 起在实车验证可用：开启后车机会在点火时自动拉起接收器并打开应用等待手机；关闭后打开应用不会自动连接，需手动点“连接”。开关改写应用自己的 `ManifestFile.ini` 中 `ServiceProcessName1` 行的注释符，并在应用数据目录写 `autostart` / `autostart-ok` / `autostart-try`；连续两次启动失败会自动关闭；U 盘根目录放名为 `SensusBridge-off*` 的文件也能在车机上关闭它 |
+| 随车启动（工程模式里的开关） | 上游 1.0.6 起在实车验证可用：开启后车机会在点火时自动拉起接收器并打开应用等待手机；关闭后打开应用不会自动连接，需手动点“连接”。开关改写应用自己的 `ManifestFile.ini` 中 `ServiceProcessName1` 行的注释符，并在应用数据目录写 `autostart` / `autostart-ok` / `autostart-try`；连续两次启动失败会自动关闭；U 盘根目录放名为 `VoCarplay-off*` 的文件也能在车机上关闭它 |
 | 复制屏幕程序到 U 盘（适配 DiPO，让原车 CarPlay 不出声/不报错） | 上游 0.15.2 起；格式已可用，具体 DiPO 适配待反馈 |
-| 无线 CarPlay（iPhone） | **实验性，目前不成功**：历史日志中 iPhone 会打开蓝牙服务、完成 iAP2 与芯片认证并拿到热点与连接地址，但未向原接收器 52100 端口发起 TCP 连接（0.11.1 / 0.14.4 / 0.14.6）。SensusBridge 的独立端口范围待实车验证。 |
+| 无线 CarPlay（iPhone） | **实验性，目前不成功**：历史日志中 iPhone 会打开蓝牙服务、完成 iAP2 与芯片认证并拿到热点与连接地址，但未向原接收器 52100 端口发起 TCP 连接（0.11.1 / 0.14.4 / 0.14.6）。VoCarplay 的独立端口范围待实车验证。 |
 | 无线 CarPlay（安卓 HyperCar / CarWith） | 可用：需在安卓 HyperCar 中允许蓝牙访问热点共享，几轮后车机会拿到手机共享的 172.20.10.x 地址并连上（测试机 小米 17 Pro / HyperOS 4，CarWith 模式） |
 | 车况卡片（原车续航/油耗/门窗/胎压） | **待实车验证**：通过车机自带 `QtVictoriaIF.dll` 与 `AppSettingLib.dll` 读取；无总里程表、无油量百分比、无机油；车机不提供当前车速，平均车速字段在实车跳动，仅写入日志；门窗/胎压需先在工程模式记录一次“正常状态”才能比较 |
 | 仪表显示设置（显示内容 / 导航提示位置 / 分辨率 / 地图缩放 / 到达时间） | **待实车验证**：移植上游 `driver-display-options`，详见 [how-it-works.md](how-it-works.md) 第 5 节；提示位置对「地图 + 导航」和「仅导航」生效（`maneuverLayout=leftAligned/rightAligned/topAligned`），「仅地图」不发送；Apple 地图可跟随，高德/Google 等自绘地图可能自行决定；地图缩放支持 11 点刻度点选与 − / + 按钮，对 Apple/Google 地图生效，Waze 不支持 |

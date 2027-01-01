@@ -1,4 +1,4 @@
-// SensusBridgeBluetooth.exe: the way to CarPlay without a cable, as a program of its own, so that neither a
+// VoCarplayBluetooth.exe: the way to CarPlay without a cable, as a program of its own, so that neither a
 // crash nor what it does to the car's Bluetooth outlives it or touches the receiver. Started by the app.
 #include <ihu/ihu.h>
 static unsigned begun;

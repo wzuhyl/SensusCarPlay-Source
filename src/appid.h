@@ -2,8 +2,8 @@
 // The package manifest and all of our processes use this fork's own identity.
 // The two legacy mutex names below are deliberately shared with the upstream/CN
 // receivers: they must never drive the same car hardware at the same time.
-#define APP_NAME "SensusBridge"
-#define APP_PREFIX "SensusBridge"
+#define APP_NAME "VoCarplay"
+#define APP_PREFIX "VoCarplay"
 #define APP_ID "0x000000EB"
 #define APP_ARBITER_ID L"0x000000eb"
 #define APP_WIDE_IMPL(s) L##s
@@ -17,7 +17,7 @@
 #define APP_BLUETOOTH_EXE_W APP_PREFIX_W L"Bluetooth.exe"
 
 namespace appid {
-enum : unsigned { ListenFirst=52400, ListenEnd=52500, OutgoingFirst=52580, BluetoothChannel=0x53425247, PackageByte=0xeb };
+enum : unsigned { ListenFirst=52400, ListenEnd=52500, OutgoingFirst=52580, BluetoothChannel=0x564f4350, PackageByte=0xeb };
 static const wchar_t ReceiverMutex[]=APP_PREFIX_W L"ReceiverRun", BluetoothMutex[]=APP_PREFIX_W L"BluetoothRun";
 static const wchar_t ReceiverGuard[]=L"SensusCarPlayReceiverRun", BluetoothGuard[]=L"SensusCarPlayBluetoothRun";
 }

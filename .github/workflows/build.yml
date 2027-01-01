@@ -50,9 +50,9 @@ jobs:
           mkdir -p out/vbf
           python /tmp/SPAppstore/tools/deploy-vbf.py pack out/package out/vbf --part 31667039 --sw-version "$sw" --app-version "$version"
           f=$(ls out/vbf/*.vbf | head -n 1)
-          cp "$f" "out/vbf/SensusBridge_v${version}.vbf"
+          cp "$f" "out/vbf/VoCarplay_v${version}.vbf"
           ls -l out/vbf
-          sha256sum "out/vbf/SensusBridge_v${version}.vbf"
+          sha256sum "out/vbf/VoCarplay_v${version}.vbf"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
@@ -61,5 +61,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vbf
-          path: out/vbf/SensusBridge_v*.vbf
+          path: out/vbf/VoCarplay_v*.vbf
           retention-days: 14

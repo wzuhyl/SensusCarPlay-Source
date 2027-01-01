@@ -20,7 +20,7 @@ APP = read_app_conf()['PackageID']
 NOTES = 'README.homebrew.md'
 # What the copy of the source consists of
 FOLDERS = ['src', 'qml', 'tests', 'third_party', 'host', 'tools', 'ihu']
-FILES = ['build.py', 'icon.py', 'preview.py', 'app.conf', 'LICENSE', 'LICENSE-host.txt', 'LICENSE-sdk.txt', 'NOTICE.txt']
+FILES = ['build.py', 'icon.py', 'tile.png', 'preview.py', 'app.conf', 'LICENSE', 'LICENSE-host.txt', 'LICENSE-sdk.txt', 'NOTICE.txt']
 
 
 def text(name):
