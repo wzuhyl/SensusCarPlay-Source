@@ -13,11 +13,11 @@ class Queue {
 public:
     enum : unsigned { Magic=0x11435612, Capacity=0x200000, Header=0x18, Total=Capacity+Header };
     enum Result { Wait, Ready };
-    unsigned lost=0;
+    unsigned lost=0,tag=0;
     void attach(const void *memory) {
         head=(const unsigned*)memory;
         ring=(const unsigned char*)memory+Header;
-        lost=0;
+        lost=tag=0;
         resync();
     }
     void detach() { head=nullptr; }
@@ -43,12 +43,14 @@ public:
             return Wait;
         }
         if(state<0) { ++lost; resync(); return Wait; }
+        const unsigned layout=word(cursor+4);
         copy(out,(cursor+16)%Capacity,n);
         // The writer came round while this was being copied.
         unsigned again=0;
-        if(measure(cursor,16+pad(n),again)<=0 || again!=n) { ++lost; resync(); return Wait; }
+        if(measure(cursor,16+pad(n),again)<=0 || again!=n || word(cursor+4)!=layout) { ++lost; resync(); return Wait; }
         if(!startCodes(out,n,n)) { ++lost; resync(); return Wait; }
         size=n;
+        tag=layout;
         cursor=(cursor+16+pad(n))%Capacity;
         stuck=clock;
         return Ready;

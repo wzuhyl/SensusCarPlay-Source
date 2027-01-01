@@ -41,11 +41,13 @@ of two displays:
 | | Size | |
 |---|---|---|
 | centre | 748 × 856 | with a touch screen |
-| driver display | 960 × 720 by default (640 × 480 / 720 × 540 / 800 × 600 also available, scaled to 640 × 480) | `maps:/car/instrumentcluster…`; the default address is `maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no` |
+| driver display | 800 × 600 by default (640 × 480 / 720 × 540 / 960 × 720 also available, scaled to 640 × 480) | `maps:/car/instrumentcluster…`; the default address is `maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no` |
 
 The address is built from the driver display settings (section 5). With the default address the phone chooses the driver display's content itself; Google Maps brings its own picture there, with its information.
 
 The TCP send path uses non-blocking writes with a two-second limit on each write operation. A failed encrypted event send ends the session. The receiver accepts the events and picture streams only from the phone that owns the control session. The wired silence timeout is 2.2 seconds and the wireless timeout is 5 seconds.
+
+The CarPlay theme setting follows upstream 1.0.21 ([night.h](../src/night.h)). The window samples the car's QVICIFCarSignal day/night field with the existing car status reader. Auto uses the stored vehicle mode at startup until a valid live signal arrives, then requires three seconds of stable signal to change. Light and Dark can be chosen manually and are saved in `data/theme`. The initial display descriptions contain the mode. The receiver sends `setNightMode` and `uiAppearanceUpdate` for a live change, and a scoped `setNightMode` for the instrument UUID following VoCao's documented command. The navigation app's response to the live instrument update remains to be checked in the car.
 
 ## 4. The pictures
 
@@ -54,6 +56,8 @@ The TCP send path uses non-blocking writes with a two-second limit on each write
 Both streams are H.264 and go through the car's decoder, Renesas OpenMAX IL. The centre picture is drawn with OpenGL ES over the app's Qt window.
 
 On a supported RGX driver the centre renderer imports the decoder's padded NV12 memory as an EGLImage. The decoder retains the buffer until the GPU has finished reading it. The renderer checks imported pixels and restores Qt's texture bindings after drawing. Unsupported drivers, interrupted initial imports and failed pixel checks fall back to CPU upload. The instrument display uses packed frames for the driver's own plane.
+
+Live tile/full-screen transitions follow upstream 1.0.21 ([animation.h](../src/animation.h)) with CN's 748 × 504 and 748 × 856 areas. Received VideoConfig layout changes are stamped on the pictures and carried through the decoder timestamps. The renderer fits the previous layout into the radio's granted rectangle and fades to the matching frame over 100 ms. The movement easing takes 250 ms, with a bounded 1.5-second wait for the layout. Two ordinary texture pairs keep the pictures during the move, including a decoder size restart, and EGLImage handles regular presentation. Touches are gated during the move and a cancelled early layout request is reconciled with the radio.
 
 ## 5. The driver display
 
@@ -73,13 +77,13 @@ The settings page has a **Driver display** tab, ported from upstream's `driver-d
 
 * what is shown: `Map + directions`, `Map only` or `Directions` — changes the path of the driver display address (`/car/instrumentcluster`, `/map` or `/instructioncard`);
 * where the directions go: `Auto`, `Left`, `Right` or `Top` — adds `maneuverLayout=leftAligned`, `rightAligned` or `topAligned` for `Map + directions` and `Directions`, and is not sent for `Map only` (which has no directions to place);
-* resolution: 640 × 480, 720 × 540, 800 × 600 or 960 × 720 (default). The phone draws at 30 frames per second and the picture is scaled back to 640 × 480;
+* resolution: 640 × 480, 720 × 540, 800 × 600 (default) or 960 × 720. The phone draws at up to 30 frames per second and the picture is scaled back to 640 × 480;
 * map zoom: −5 to +5. Initial steps start six seconds after the first map frame. Subsequent changes send the difference from the last transmitted level and are spaced 600 ms apart. The phone's navigation app decides whether to apply the commands;
 * arrival time: `showETA=yes` or `no`.
 
-Five setting bytes and a format marker are kept in `data/map-view` on the radio. The older five-byte settings migrate Auto and 640 × 480 to Top and 960 × 720, and the former AMap preset becomes Map + directions with its saved resolution. The format marker lets explicit Auto and 640 × 480 choices made with the new version survive a restart. The older `nav-card-off` and `eta-off` flags are also read. While connected, the receiver reads the stored settings after the UI announces a successful write. A temporary read failure leaves the active settings in place. A change to resolution takes effect on the next connection, when `/info` describes the new display. Zoom-only changes send relative steps without re-opening the map scene. The General tab shows a summary of the current choice, and **Reset to defaults** is at the bottom of the Driver display tab.
+Five setting bytes and a format marker are kept in `data/map-view` on the radio. The older five-byte settings migrate Auto and 640 × 480 to Top and 800 × 600, and the former AMap preset becomes Map + directions with its saved resolution. The format marker preserves explicit choices of all resolutions, including 960 × 720. The older `nav-card-off` and `eta-off` flags are also read. While connected, the receiver reads the stored settings after the UI announces a successful write. A temporary read failure leaves the active settings in place. A change to resolution takes effect on the next connection, when `/info` describes the new display. Zoom-only changes send relative steps without re-opening the map scene. The General tab shows a summary of the current choice, and **Reset to defaults** is at the bottom of the Driver display tab.
 
-The instrument display follows the display parameters documented by [VoCao WH/V75](https://github.com/317241647/VoCao-Carplay/blob/3ae7ff3/docs/cluster-map-and-cards.md). The default is the complete instrument cluster scene, a top-aligned navigation card, ETA, and a 960 × 720 display at 165 × 124 mm with a safe rectangle of (252, 54, 456, 560), scaled into the existing driver plane. This description and proportional safe area apply to all map settings. After the first map frame, the receiver re-asserts `showUI` and `updateViewArea` for the instrument UUID at most three times, 1.2 seconds apart. The navigation app draws the map and cards. Vehicle verification in CN is pending.
+The instrument display follows the display parameters documented by [VoCao WH/V75](https://github.com/317241647/VoCao-Carplay/blob/3ae7ff3/docs/cluster-map-and-cards.md). The default is the complete instrument cluster scene, a top-aligned navigation card, ETA, and an 800 × 600 display at 138 × 104 mm with a safe rectangle of (210, 45, 380, 466), scaled into the existing driver plane. This uses 30.6% fewer input pixels than 960 × 720 while retaining the proportional safe area and the 960 × 720 option. After the first map frame, the receiver re-asserts `showUI`, the instrument theme and `updateViewArea` for the instrument UUID at most three times, 1.2 seconds apart. The navigation app draws the map and cards. Vehicle verification in CN is pending.
 
 ## 6. The sound
 

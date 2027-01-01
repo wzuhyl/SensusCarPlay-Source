@@ -15,7 +15,7 @@ bash tests/build-host.sh "$T"
 rm -f "$T/data/stop"
 names=(); ids=()
 run() { local n=$1; shift; perl -e 'alarm 60; exec @ARGV' "$@" > "$T/$n.out" 2>&1 & names+=("$n"); ids+=($!); }
-for n in voice plane quiet route wheel decoder bluetooth names dns full fourth choice home boot live car cluster; do run $n "$T/$n"; done
+for n in voice plane quiet route wheel decoder bluetooth names dns full fourth choice home boot live car cluster night; do run $n "$T/$n"; done
 run voice-lent "$T/voice" lent
 run voice-media "$T/voice" media
 run voice-notice "$T/voice" notice
@@ -40,7 +40,7 @@ finish
 mkdir -p "$T/zoom"; cp -R "$T/data" "$T/zoom/"; rm -f "$T/zoom/data/stop"
 run phone-zoom env CLUSTER_ZOOM=1 "$P" tests/phone.py "$T/host" "$T/zoom"
 finish
-for scenario in four timeout geometry silent; do
+for scenario in four timeout geometry silent early; do
     mkdir -p "$T/$scenario"; cp -R "$T/data" "$T/$scenario/"; rm -f "$T/$scenario/data/stop"
     run phone-$scenario env FOUR=1 LIVE_TILE=$scenario "$P" tests/phone.py "$T/host" "$T/$scenario"
     finish

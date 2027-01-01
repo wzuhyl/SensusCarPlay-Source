@@ -36,6 +36,7 @@ struct Rect { int x,y,w,h; };
 // Exchange one NV12 picture. Only the centre screen may borrow an OMX buffer.
 struct Motion {
     enum : U { Width=960,Height=1024 };
+    U inputTag,outputTag;
     U vw,vh;                                              // changed only while nothing is drawn
     Counter active,takes,ready,decoded,drawn,skipped,sent;    // takes: somebody draws
     Counter available[2][32];
@@ -44,7 +45,7 @@ struct Motion {
     void returned(U port,Buffer *b) { for(U i=0;i<32;i++) if(slots[port][i]==b) { available[port][i].put(1); return; } }
     // ready: the renderer claims a new picture or borrows the last one again.
     enum : U { Empty, Fresh, Drawing, Retained };
-    Counter copyOnly;
+    Counter copyOnly,handoff;                             // display can keep its textures during a layout-size restart
     struct Frame { const Byte *y,*uv; U pitch,rows; } frame;
     bool claim(U from,U to) {
         return __atomic_compare_exchange_n(&ready.value,&from,to,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
@@ -96,6 +97,8 @@ static U give(Component *c,Buffer *b) { b->flags=b->length=b->offset=0; return c
 // Until the source pauses or the picture changes its size: 0.
 static U play(Component *c,U port[][24]) {
     U sent=0,got=0,at=0,first=0;
+    // The decoder preserves the input timestamp; take the layout from the same access unit.
+    struct Stamp { U time,tag; } stamps[64]={};
     // One picture may be drawn, one held here and one still being decoded.
     const bool borrow=source.clearImages && port[1][4]>=3;
     Buffer *held=0,*lent=0;
@@ -117,20 +120,47 @@ static U play(Component *c,U port[][24]) {
             }
             if((err=give(c,back))) return err;
         }
+        U tag=0;
+        if(held) {
+            const Stamp stamp=stamps[held->timeLo&63];
+            if(stamp.time==held->timeLo) tag=stamp.tag;
+        }
         // A retained picture can be redrawn by Qt until its replacement arrives.
-        if(lent && (!motion.ready.get() || (held && motion.claim(Motion::Retained,Motion::Empty)))) {
+        const bool retained=lent && held && motion.claim(Motion::Retained,Motion::Empty);
+        if(lent && (retained || !motion.ready.get())) {
+            // Save the last picture of the old layout before OMX reuses its buffer.
+            if(retained && (motion.outputTag&3) && motion.outputTag!=tag) {
+                motion.pack();
+                motion.frame={};
+                motion.ready.put(Motion::Fresh);
+            }
             if((err=give(c,lent))) return err;
             lent=0;
         }
         if(held && !lent && !motion.ready.get()) {
+            motion.outputTag=tag;
             if(!motion.publish(held,port[1][14],port[1][15],borrow)) return 131;
+            motion.handoff.put(0);
             if(motion.frame.y) lent=held;
             else if((err=give(c,held))) return err;
             held=0;
         }
         U size=0,w=0,h=0;
         const Byte *unit=source.peek(size,w,h,false);
-        if(unit && !at && w && (w!=motion.vw || h!=motion.vh)) return 0;
+        if(unit && !at && w && (w!=motion.vw || h!=motion.vh)) {
+            if(source.clearImages && (motion.outputTag&3) && (motion.inputTag&3) && motion.inputTag!=motion.outputTag) {
+                // Some phones resize the coded picture too. Give the renderer a chance
+                // to keep the old frame before the decoder's buffers are destroyed.
+                motion.handoff.put(1);
+                for(U i=0;i<30 && !source.paused() && motion.ready.get();i++) {
+                    if(lent && motion.claim(Motion::Retained,Motion::Empty)) {
+                        motion.pack(); motion.frame={}; motion.ready.put(Motion::Fresh);
+                    }
+                    Sleep(2);
+                }
+            }
+            return 0;
+        }
         for(U k=0;unit && k<port[0][4];k++) {
             if(!motion.available[0][k].take()) continue;
             Buffer *b=motion.slots[0][k];
@@ -140,6 +170,7 @@ static U play(Component *c,U port[][24]) {
             if((U)(size_t)(unit+at)&3) memcpy(b->data,unit+at,n); else copyAligned(b->data,unit+at,n);
             at+=n;
             b->length=n; b->offset=b->ticks=0; b->timeLo=sent*16667u; b->timeHi=0;
+            stamps[b->timeLo&63]={b->timeLo,motion.inputTag};
             b->flags=at<size ? 0 : 0x10;
             if((err=c->submit(c,b))) return err;
             if(at==size) { at=0; unit=0; source.pop(); motion.sent.put(motion.sent.get()+1); if(!sent++) first=GetTickCount(); }
@@ -230,7 +261,7 @@ static Counter ended;                                     // 0x10000 | the code:
 static DWORD run(void*) {
     U failures=0,code=0;
     while(!source.over() && failures<3) {
-        if(source.paused()) { Sleep(20); continue; }
+        if(source.paused()) { motion.handoff.put(0); Sleep(20); continue; }
         U n=0,w=0,h=0;
         const Byte *unit=source.peek(n,w,h,true);
         if(!unit || !w) { if(unit) source.pop(); source.want(); Sleep(4); continue; }
@@ -243,11 +274,13 @@ static DWORD run(void*) {
         ihu_log(L"[decoder] starts, %u x %u",w,h);
         code=attempt();
         motion.active.put(0);
+        if(code) motion.handoff.put(0);
         ihu_log(L"[decoder] ends, code %x, phase %u, in %u out %u, left out %u",code,phase.get(),motion.sent.get(),motion.decoded.get(),motion.skipped.get());
         if(code==114) break;                              // it did not let go: hands off
         if(motion.decoded.get()!=before) failures=0; else if(!source.over() && !source.paused()) ++failures;
         if(code && motion.decoded.get()!=before) { Sleep(300); }
     }
+    motion.handoff.put(0);
     if(!source.over()) ended.put(0x10000|(code?code&0xffff:140));
     return code;
 }

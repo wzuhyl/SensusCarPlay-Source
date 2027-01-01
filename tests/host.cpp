@@ -54,14 +54,18 @@ int main(int,char **a) {
     shared::area=new shared::Area(); shared::clear();
     cluster::home=L"";
     session::begin(s,getenv("LIVE_TILE")!=0);
+    const bool early=getenv("LIVE_TILE") && std::string(getenv("LIVE_TILE"))=="early";
     shared::area->place=shared::Whole;
     bool moved=false;
     const bool watchMap=getenv("CLUSTER_ZOOM")!=0;
+    shared::area->theme=watchMap?shared::Dark:shared::Light;
+    bool themeChanged=false;
     std::string mapSettings=watchMap ? slurp(dir+"/map-view") : "";
     printf("port %u\n",session::port[0]); fflush(stdout);
     const unsigned begun=GetTickCount();
     while(GetTickCount()-begun<(unsigned)atoi(a[2])*1000) {
         session::step(20);
+        if(s.main && !themeChanged) { shared::area->theme=watchMap?shared::Light:shared::Dark; themeChanged=true; }
         if(watchMap) {
             const std::string settings=slurp(dir+"/map-view");
             if((settings.size()==cluster::Count || settings.size()==cluster::Count+1) && settings!=mapSettings) {
@@ -72,8 +76,17 @@ int main(int,char **a) {
         if(s.map && !moved && cluster::refreshes==cluster::Refreshes) { shared::area->place=shared::Tile; moved=true; }
         if(shared::area->confirmed && s.map) {
             // Grant the moves requested by the dock, like the app and the radio together.
-            if(shared::area->expand) { puts("dock asks for full"); shared::area->expand=0; shared::area->place=shared::Whole; }
-            if(session::carWanted) { puts("dock asks for Home"); session::carWanted=0; shared::area->place=shared::Tile; }
+            if(shared::area->expand && (!early || shared::area->confirmed==shared::Whole)) {
+                if(early) { assert(session::resize.early==shared::Whole && !session::resize.pending); puts("ACK before HMI"); }
+                puts("dock asks for full"); shared::area->expand=0; shared::area->place=shared::Whole;
+            }
+            if(session::carWanted) {
+                session::carWanted=0;
+                if(session::resize.early==shared::Tile || session::resize.pending==shared::Tile) {
+                    puts("dock asks for Home");
+                    if(!early) shared::area->place=shared::Tile;
+                } else puts("car icon asks for the app");
+            }
         }
         if(s.main && !shared::area->fingers) { for(unsigned v:{100u|200u<<10|1u<<20,300u|500u<<10|3u<<20,310u|510u<<10|3u<<20,310u|510u<<10,120u|220u<<10|1u<<20,600u|400u<<10|1u<<20|1u<<23}) shared::touch(v); shared::area->wantMain=1; for(unsigned k:{3u,4u,5u}) shared::press(k); } auto &a=*shared::area; if(a.micRate==44100 && !a.micIn) { for(unsigned i=0;i<1000;i++) a.mic[i]=(short)i; a.micIn=1000; a.taken=1; session::patience=700; }  static unsigned since_; if(a.taken==1 && !a.returned) { if(!since_) since_=GetTickCount(); if(GetTickCount()-since_>300) a.returned=1; } if(a.returned==1 && a.taken==1 && session::sound_==session::Theirs) a.taken=2; if(a.taken==2 && session::sound_==session::Taken) { a.taken=3; shared::press(3); } if(FILE *f=fopen((dir+"/stop").c_str(),"r")) { fclose(f); break; } }
     session::finish();

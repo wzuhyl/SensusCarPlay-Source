@@ -75,7 +75,7 @@ property int autoStart: 0
     property int mapView: 0                              // 仪表显示：0 地图 + 导航，1 仅地图，2 仅导航
     property int mapSide: 3                              // 导航提示位置：0 自动，1 左，2 右，3 顶
     property int mapEta: 1                               // 仪表地图显示到达剩余时间
-    property int mapSize: 3                              // 仪表分辨率：640 / 720 / 800 / 960
+    property int mapSize: 2                              // 仪表分辨率：640 / 720 / 800 / 960
     property int mapZoom: 5                              // 仪表地图缩放：0 最远，5 标准，10 最近
     property int settingsTab: 0                          // 设置页：0 通用，1 仪表显示，2 测试
     property int audioRoute: 1                           // CarPlay 声音：0 原车导航，1 媒体音频，2 语音助手音频
@@ -87,6 +87,7 @@ property int autoStart: 0
     property bool videoVisible: !!playing && (!!full || !!tileVideo) && !root.appHome && !root.showSettings
     // 外观：0 浅色，1 深色（默认），2 自适应（跟车灯：开灯深色、关灯浅色，与 CarPlay 一致）
     property int theme: 1
+    property int carPlayTheme: 0
     property int carNight: 0
     property bool darkMode: theme===1 || (theme===2 && carNight===1)
     property color cBg: darkMode ? "#000000" : "#F2F2F7"
@@ -569,10 +570,10 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                     id: lookCard
                     width: parent.width; height: 144; radius: 24
                     color: root.cCard; border.color: root.cBorder; border.width: 1
-                    Text { x: 24; y: 18; font.pixelSize: 20; font.bold: true; color: root.cText; text: "外观" }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 22; font.pixelSize: 14; color: root.cSub; text: "车机屏幕的主题" }
+                    Text { x: 24; y: 18; font.pixelSize: 20; font.bold: true; color: root.cText; text: "应用外观" }
+                    Text { x: nightSeg.x; y: 18; font.pixelSize: 20; font.bold: true; color: root.cText; text: "CarPlay 主题" }
                     Rectangle {
-                        id: lookSeg; x: 24; y: 54; width: parent.width - 48; height: 48; radius: 14
+                        id: lookSeg; x: 24; y: 54; width: (parent.width - 64) / 2; height: 48; radius: 14
                         color: root.cSegTrack; border.color: root.cBorder; border.width: 1
                         Row {
                             anchors.fill: parent; anchors.margins: 4; spacing: 4
@@ -593,7 +594,29 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                             }
                         }
                     }
-                    Text { x: 24; y: 114; font.pixelSize: 13; lineHeight: 1.3; color: root.cSub; text: "自适应：白天浅色，夜间深色。" }
+                    Rectangle {
+                        id: nightSeg; x: lookSeg.x + lookSeg.width + 16; y: 54; width: lookSeg.width; height: 48; radius: 14
+                        color: root.cSegTrack; border.color: root.cBorder; border.width: 1
+                        Row {
+                            anchors.fill: parent; anchors.margins: 4; spacing: 4
+                            Repeater {
+                                model: ["自动", "浅色", "深色"]
+                                Rectangle {
+                                    objectName: "carPlayThemeOption" + index
+                                    width: (nightSeg.width - 16) / 3; height: parent.height; radius: 11
+                                    color: root.carPlayTheme === index ? root.cFill : "transparent"
+                                    Text {
+                                        anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 18
+                                        font.bold: root.carPlayTheme === index
+                                        color: root.carPlayTheme === index ? root.cOnFill : root.cText; text: modelData
+                                    }
+                                    MouseArea { anchors.fill: parent; onClicked: root.probe(32 + index) }
+                                }
+                            }
+                        }
+                    }
+                    Text { x: 24; y: 114; font.pixelSize: 13; lineHeight: 1.3; color: root.cSub; text: "CarPlay 自动跟随车灯，iPhone 的 CarPlay 外观需设为自动。" }
                 }
                 Rectangle {
                     id: dashEntry
@@ -855,7 +878,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                             root.probe(256)
                             root.probe(256 + 16 + 3)
                             root.probe(256 + 32 + 1)
-                            root.probe(256 + 48 + 3)
+                            root.probe(256 + 48 + 2)
                             root.probe(256 + 64 + 5)
                         }
                     }
@@ -1163,7 +1186,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                 visible: root.settingsTab !== 2
                 width: root.settingsTab === 1 ? parent.width - 72 - 120 : parent.width - 72
                 wrapMode: Text.WordWrap; font.pixelSize: 13; lineHeight: 1.3; color: root.cSub
-                text: root.settingsTab === 1 ? "默认使用 960 × 720 和顶部导航提示。分辨率在下次连接生效；地图比例尺命令由手机导航 App 处理。" :
+                text: root.settingsTab === 1 ? "默认使用 800 × 600 和顶部导航提示。分辨率在下次连接生效；地图比例尺命令由手机导航 App 处理。" :
                                               "声音输出在下次播放声音时生效；播报时压低幅度立即生效。"
             }
         }

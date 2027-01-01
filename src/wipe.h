@@ -46,6 +46,9 @@ static unsigned run(const wchar_t *base) {
         stay=L"theme-auto"; i=0;
         while(stay[i] && entry.cFileName[i]==stay[i]) ++i;
         if(!stay[i]) continue;
+        stay=L"theme"; i=0;
+        while(stay[i] && entry.cFileName[i]==stay[i]) ++i;
+        if(!stay[i] && !entry.cFileName[i]) continue;
         wsprintfW(path,L"%sdata\\%s",base,entry.cFileName);
         if(!DeleteFileW(path)) ++left;
     } while(FindNextFileW(h,&entry));

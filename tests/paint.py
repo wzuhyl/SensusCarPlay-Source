@@ -17,7 +17,7 @@ for kind, code in zip((QOpenGLShader.Vertex, QOpenGLShader.Fragment), parts): as
 program.bindAttributeLocation('p', 0); assert program.link(), program.log()
 W, H, TH = (int(re.search(n+r'=(\d+)', (base/'src/shared.h').read_text()).group(1)) for n in ('Canvas', 'MainHeight', 'TileHeight'))
 assert TH/240 >= 2          # else the phone makes everything smaller, on the whole screen too
-def draw(w, h, cut, low, radius, lines=False):
+def draw(w, h, cut, low, radius, lines=False, fade=0):
     crop = (cut/W, low/H)
     # luma: bright in the part to be shown, dark behind it
     cx, cy = round(crop[0]*W), round(crop[1]*H); y = bytearray(W*H*4)
@@ -27,10 +27,16 @@ def draw(w, h, cut, low, radius, lines=False):
         image = QImage(data, aw, ah, aw*4, QImage.Format_RGBA8888)
         t = QOpenGLTexture(image, QOpenGLTexture.DontGenerateMipMaps); t.setMinMagFilters(QOpenGLTexture.Linear, QOpenGLTexture.Linear); t.setWrapMode(QOpenGLTexture.ClampToEdge); t.bind(i); program.setUniformValue1i(name, i); keep.append(t)
     program.setUniformValue('last', QVector4D((cut-.5)/W, (low-.5)/H, (cut-1)/W, (low-1)/H)); program.setUniformValue('crop', QVector2D(*crop)); program.setUniformValue('bend', QVector3D(w/2/radius, h/2/radius, 1/radius) if radius else QVector3D(0, 0, 1/44))
+    program.setUniformValue('fade', QVector2D(fade, 0))
+    if fade:
+        f.glClearColor(0, 0, 0, 1); f.glClear(0x4000)
+        f.glEnable(0xBE2); f.glBlendFuncSeparate(0x302, 0x303, 0, 1)
     f.glViewport(0, 0, w, h); corners = array.array('f', [-1, -1, 1, -1, -1, 1, 1, 1]).tobytes()
     from PySide6.QtOpenGL import QOpenGLBuffer
     b = QOpenGLBuffer(); b.create(); b.bind(); b.allocate(corners, len(corners)); program.enableAttributeArray(0); program.setAttributeBuffer(0, 0x1406, 0, 2); f.glDrawArrays(5, 0, 4)
-    image = box.toImage(); box.release(); return lambda y, x: image.pixelColor(x, y).red()
+    image = box.toImage(); box.release()
+    if fade: f.glDisable(0xBE2)
+    return lambda y, x: image.pixelColor(x, y).red()
 for w, h, cut, low, radius in ((748, 856, 748, H, 40), (748, TH, W, TH, 33), (748, 856, W, H, 0)):
     a = draw(w, h, cut, low, radius); far = int(radius*.29)
     assert all(v > 190 for v in (a(h//2, 0), a(h//2, w-1), a(0, w//2), a(h-1, w//2))), (w, h)      # to the very edge, nothing dark shines in
@@ -41,6 +47,7 @@ for w, h, cut, low, radius in ((748, 856, 748, H, 40), (748, TH, W, TH, 33), (74
 a = draw(748, 856, 748, H, 40, True)
 assert all(abs(a(400, x)-(50 if x & 1 else 200)) <= 2 for x in range(748)), [a(400, x) for x in range(730, 748)]
 a = draw(748, 856, 747.5, H, 40, True); print('before: contrast at the right edge', abs(a(400, 740)-a(400, 741)), 'of 150')
+a = draw(748, TH, W, TH, 33, fade=.5); assert abs(a(TH//2, 374)-100)<=2
 
 # Stand in for a native pixmap with the same four-byte texture layout.
 fragment = (base/'src/eglimage.h').read_text().split('R"GLSL(')[1].split(')GLSL"')[0]

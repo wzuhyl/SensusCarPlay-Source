@@ -10,7 +10,7 @@ static int fail_disk;
 
 static void *qt_car = (void *)0x100; static void *qt_lib = (void *)0x200, *as_lib = (void *)0x300;
 static int make_calls, avg_calls, drop_calls; static void *made_room;
-static struct { int settingsFuel, settingsNow; bool qt, as; } fake;
+static struct { int settingsFuel, settingsNow; bool qt, as, noExtension; } fake;
 static car::Info given{}; static car::More ext{};
 static int init_calls; static std::string written;
 
@@ -34,7 +34,7 @@ void *GetProcAddressW(HANDLE h, const wchar_t *n) {
         if (s == L"?Initialize@QVICIFCarSignal@@QAAXXZ") return (void *)qt_init;
         if (s == L"?GetInstance@QVICIFCarSignal@@SAPAV1@XZ") return (void *)qt_instance;
         if (s == L"?GetInfo@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info@@XZ") return (void *)qt_get;
-        if (s == L"?GetInfoExtension@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info_Extension@@XZ") return (void *)qt_more;
+        if (s == L"?GetInfoExtension@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info_Extension@@XZ") return fake.noExtension ? 0 : (void *)qt_more;
     }
     if (h == as_lib) {
         const std::wstring s(n);
@@ -119,8 +119,12 @@ int main() {
     assert(car::record() && written.size() == car::Parts);
     fail_disk = 1; assert(!car::record()); fail_disk = 0;
 
+    // The light signal is available from GetInfo even without the extra car status fields.
+    car::s={}; fake.noExtension=true; given.light=2;
+    clock_ms+=1001; car::beat(); assert(!car::s.has && car::s.info.light==2 && init_calls==2);
+    given.light=1; clock_ms+=1001; car::beat(); assert(car::s.info.light==1 && init_calls==2);
     // No QtVictoriaIF: no vehicle readings, and AppSettingLib is not asked.
-    car::s.tried = false; car::s.has = false; fake.qt = false;
+    car::s={}; fake.qt = false;
     const int made = make_calls;
     car::begin(); clock_ms += 1001; assert(!car::beat() && make_calls == made && !car::s.has);
     puts("OK");

@@ -16,6 +16,7 @@ struct Sound { enum : unsigned { Size=1u<<16 }; unsigned turn,on,kind,call,rate,
 // view area, or the phone would leave the upper lines black and draw everything finer. TileTop: the lines at the top of
 // that picture where the touches still go to the radio, counted from the banner (179). Canvas: the picture's width, line for line.
 enum : unsigned { Hidden=0, Whole=1, Tile=2, Unknown=3, Canvas=748, TileTop=107, TileHeight=504, MainWidth=748, MainHeight=856 };
+enum : unsigned { Light=1, Dark=2 };
 // Keep decoding during a visible resize, but present only the agreed rectangle.
 struct MainVideo { bool decode,show; };
 static inline MainVideo mainVideo(unsigned place,unsigned confirmed) {
@@ -56,8 +57,16 @@ struct Area {
     unsigned mapAsk;                                     // goes up when the dashboard settings change: ask the driver display again (main.cpp, session.h)
     // the driver display settings live in cluster.h; the old turn-card/ETA flags are migrated on read
     unsigned device,music; wchar_t deviceName[40],musicTitle[64];   // the phone's name and the song it plays; device/music go up with each change
+    unsigned theme;                                      // app -> receiver: 0 before startup, 1 light, 2 dark
 };
 static Area *area;
+static inline unsigned theme() { return area ? __atomic_load_n(&area->theme,__ATOMIC_ACQUIRE) : 0; }
+// The low two bits identify the video layout; the upper bits distinguish rapid round trips.
+static inline unsigned tag() { return area ? __atomic_load_n(&area->queue[5],__ATOMIC_ACQUIRE) : 0; }
+static inline void configuration(unsigned shape) {
+    const unsigned old=tag();
+    if(area && (old&3)!=shape) __atomic_store_n(&area->queue[5],((old&~3u)+4)|shape,__ATOMIC_RELEASE);
+}
 #ifndef TEST
 static bool open() {
     if(area) return true;
@@ -65,7 +74,7 @@ static bool open() {
     auto create=lib ? (HANDLE(*)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*))GetProcAddressW(lib,L"CreateFileMappingW") : 0;
     auto map=lib ? (void*(*)(HANDLE,DWORD,DWORD,DWORD,DWORD))GetProcAddressW(lib,L"MapViewOfFile") : 0;
     if(!create || !map) return false;
-    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),L"SensusCarPlayArea30");
+    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),L"SensusCarPlayArea32");
     if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
     if(!area) ihu_log(L"[shared] no memory, error %u",GetLastError());
     return area!=0;
@@ -78,7 +87,8 @@ static void clear() {
     __atomic_store_n(&area->queue[0],0u,__ATOMIC_RELEASE);
     unsigned *r=(unsigned*)area->ring;
     for(unsigned i=0;i<sizeof area->ring/4;i++) r[i]=0;    // an old picture would be found again
-    for(unsigned i=1;i<6;i++) area->queue[i]=0;
+    for(unsigned i=1;i<5;i++) area->queue[i]=0;
+    __atomic_store_n(&area->queue[5],0u,__ATOMIC_RELEASE);
     __atomic_store_n(&area->queue[0],(unsigned)projection::Queue::Magic,__ATOMIC_RELEASE);
 }
 // The receiver has gone, or begins: nobody else ends the sound and the microphone of the one before
@@ -93,7 +103,7 @@ static bool put(const void *data,unsigned n) {
     if(n<5 || n>most/4) return false;
     unsigned at=area->queue[1]%most;
     auto word=[&](unsigned v) { *(Word*)(area->ring+at)=v; at+=4; if(at==most) at=0; };
-    word(8); word(0); word(0); word(n);
+    word(8); word(tag()); word(0); word(n);
     const Word *from=(const Word*)data;
     for(unsigned i=0;i<words;i++) word(from[i]);
     __atomic_store_n(&area->queue[1],at,__ATOMIC_RELEASE);

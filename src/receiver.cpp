@@ -7,6 +7,7 @@ static unsigned begun;
 // Every line of the report with its time in ms
 #define ihu_log(text,...) ihu_log(L"%u " text,GetTickCount()-begun,##__VA_ARGS__)
 #include "boot.h"
+#include "night.h"
 static wchar_t base[260];                                 // the folder above the receiver's own (for the settings files)
 #include "session.h"
 #include "chip.h"
@@ -153,6 +154,7 @@ static int work(bool byRadio) {
         unsigned e=openWall();
         for(int i=0;i<20 && e && !wall::engine && early() && !shared::area->stop && !ending;i++) { ihu_log(L"[receiver] the firewall is not there yet: %x",e); Sleep(3000); e=openWall(); }
         status.wall=e ? e : 1;
+        night::prime(base);
         session::begin(status,boot::there(boot::in(base,L"tile-video")));
         hw::source={mapOver,mapPaused,mapPeek,mapPop,mapWant};
         finder::status=&status; finder::door=session::port[session::Control];

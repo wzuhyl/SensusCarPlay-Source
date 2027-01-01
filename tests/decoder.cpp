@@ -3,6 +3,7 @@
 #include "../src/decoder.h"
 #include "../src/eglimage.h"
 #include "../src/shared.h"
+#include "../src/animation.h"
 #include <deque>
 using namespace hw;
 DWORD GetTickCount() { static const auto z=std::chrono::steady_clock::now(); return 1000+(DWORD)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-z).count(); }
@@ -93,7 +94,9 @@ static void trials() {
 // ---- the source
 struct Unit { std::vector<Byte> d; U w,h; }; static std::deque<Unit> q; static std::mutex qm; static std::atomic<bool> stop{false},present{true}; static std::atomic<int> wants;
 static bool s_over() { return stop; } static bool s_pause() { return !motion.takes.get(); } static void s_want() { ++wants; }
-static const Byte *s_peek(U &n,U &w,U &h,bool) { std::lock_guard<std::mutex> l(qm); if(q.empty()) return 0; n=(U)q.front().d.size(); w=q.front().w; h=q.front().h; return q.front().d.data(); }
+static std::atomic<int> snapshot{-1};
+static U layout(Byte n) { return n<100 ? 5 : 10; }
+static const Byte *s_peek(U &n,U &w,U &h,bool) { std::lock_guard<std::mutex> l(qm); if(q.empty()) return 0; motion.inputTag=layout(q.front().d[0]); n=(U)q.front().d.size(); w=q.front().w; h=q.front().h; return q.front().d.data(); }
 static void s_pop() { std::lock_guard<std::mutex> l(qm); q.pop_front(); }
 static void put(Byte n,U size,U w=0,U h=0) { std::lock_guard<std::mutex> l(qm); q.push_back({std::vector<Byte>(size,n),w,h}); }
 static std::atomic<int> shown{-1},uploaded{-1},count; static std::atomic<U> shownW,delay{1};
@@ -104,6 +107,8 @@ static void screen() {
         const U w=motion.vw,h=motion.vh;
         const auto f=motion.frame;
         const Byte n=f.y ? f.y[0] : motion.pixels[0];
+        assert(motion.outputTag==layout(n));
+        if(!f.y && !motion.copyOnly.get()) snapshot=n;
         reading=true;
         while(hold) Sleep(1);
         Sleep(delay);
@@ -119,7 +124,57 @@ static void screen() {
     }
 }
 static void until(int n) { for(int i=0;i<4000 && shown!=n;i++) Sleep(1); assert(shown==n); }
+static void transitions() {
+    using namespace shared;
+    static Area memory;
+    area=&memory;
+    shared::clear();
+    projection::Queue queue; queue.attach(area);
+    alignas(4) Byte packet[8]={0,0,0,1,0x65},out[8]; U n=0;
+    configuration(Whole); U full=tag();
+    configuration(Whole); assert(tag()==full);
+    assert(shared::put(packet,5));
+    configuration(Tile); U tile=tag();
+    assert(shared::put(packet,5));
+    configuration(Whole); U back=tag();
+    assert(shared::put(packet,5));
+    assert(full!=back && (full&3)==Whole && (tile&3)==Tile);
+    queue.poll(10); queue.poll(20);
+    for(U expected:{full,tile,back}) {
+        assert(queue.next(out,n)==projection::Queue::Ready && queue.tag==expected && n==5);
+    }
+    queue.attach(area); assert(!queue.tag);
+    area=nullptr;
+    for(U t=0;t<=250;t++) {
+        auto a=fit({10,112,748,397},Whole,t), b=fit({10,112,748,856},Tile,t);
+        assert(a.x>=10 && a.y>=112 && a.x+a.w<=758 && a.y+a.h<=509);
+        assert(b.x>=10 && b.y>=112 && b.x+b.w<=758 && b.y+b.h<=968);
+        assert(abs(a.w*(int)MainHeight-a.h*(int)MainWidth)<1600 && abs(b.w*(int)TileHeight-b.h*(int)Canvas)<1600);
+    }
+    Animation a={};
+    a.step(Whole,full,full,true,0,10);
+    assert(a.upload && !a.hold);
+    a.step(Whole,full,full,true,20,140);
+    assert(!a.upload && a.again && a.progress==130);
+    a.step(Tile,full,full,true,0,300); // radio moves first
+    assert(a.hold && !a.upload && a.tag[a.old]==full);
+    a.step(Tile,tile,full,true,0,350); // VideoConfig ahead of the decoder
+    assert(a.hold && !a.upload);
+    a.step(Tile,tile,tile,true,0,400);
+    assert(a.blend && a.again && a.upload && a.tag[a.old]==full);
+    a.step(Tile,tile,0,false,0,500); // finish on a still picture
+    assert(!a.hold && !a.blend && !a.again);
+    a.step(Tile,back,back,true,0,600); // phone moves first
+    assert(a.hold && a.tag[a.old]==tile);
+    a.step(Whole,back,0,false,0,650);
+    assert(!a.hold && a.blend && a.tag[a.old]==tile);
+    a.step(Tile,back,0,false,0,700); // rapid reversal and no matching frame
+    assert(a.hold && !a.blend);
+    a.step(Tile,back,0,false,0,2200);
+    assert(!a.hold && !a.again);
+}
 int main() {
+    transitions();
     trials();
     // Check both byte orders, ambiguous pixels and a bad sample in the UV plane.
     motion.vw=748; motion.vh=856;
@@ -167,19 +222,24 @@ int main() {
         put(frame+10,5001); until(frame+10);
         assert(opened==2 && closed==1);
     }
+    assert(snapshot==91); // last imported whole frame was saved before returning it to OMX
+    // A phone can change both the layout and coded dimensions. Cache the old imported
+    // frame before the decoder is reopened at the new size.
+    put(96,5001,748,shared::MainHeight); until(96);
+    assert(snapshot==111 && opened==3 && closed==2 && shownW==748 && !motion.handoff.get());
     assert(!shared::mainVideo(shared::Tile,shared::Hidden).decode);
     assert(!shared::mainVideo(shared::Tile,shared::Unknown).decode);
     assert(shared::mainVideo(shared::Whole,shared::Unknown).show);
     // A redraw can borrow the last picture again. Pausing must wait for a draw to finish.
     assert(motion.claim(Motion::Retained,Motion::Drawing));
     motion.ready.put(Motion::Retained);
-    hold=true; put(92,5001);
+    hold=true; put(97,5001);
     for(int i=0;i<1000 && !reading;i++) Sleep(1);
     assert(reading && motion.frame.y);
-    assert(!move(shared::Hidden,shared::Tile)); Sleep(250); assert(motion.ready.get()==Motion::Drawing && closed==1);
-    motion.copyOnly.put(1); hold=false; Sleep(120); assert(closed==2 && !buffers);
-    assert(move(shared::Whole,shared::Whole)); put(92,30); put(93,77,800,shared::MainHeight); until(93); assert(opened==3 && !motion.frame.y);
-    fault.put(5); Sleep(400); put(94,77,800,shared::MainHeight); until(94); assert(opened==4 && !ended.get());              // it goes on after an error
+    assert(!move(shared::Hidden,shared::Tile)); Sleep(250); assert(motion.ready.get()==Motion::Drawing && closed==2);
+    motion.copyOnly.put(1); hold=false; Sleep(120); assert(closed==3 && !buffers);
+    assert(move(shared::Whole,shared::Whole)); put(92,30); put(93,77,800,shared::MainHeight); until(93); assert(opened==4 && !motion.frame.y);
+    fault.put(5); Sleep(400); put(94,77,800,shared::MainHeight); until(94); assert(opened==5 && !ended.get());              // it goes on after an error
     put(95,77,2000,856); Sleep(100); fault.put(5); Sleep(600);
     stop=true; d.join(); alive=false; e.join(); s.join(); assert(!buffers && opened==closed); puts("OK");
 }

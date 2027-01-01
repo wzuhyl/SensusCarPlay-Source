@@ -150,10 +150,14 @@ static bool beat()
     readNight();
     const bool nightMoved = s.night != wasNight;
     if (nightMoved) ihu_log(L"[car] headlights %s (night mode %d)", s.night == 1 ? L"on" : L"off", s.night);
-    if (!s.has) return nightMoved;
-    memset(&s.info, 0, sizeof s.info); memset(&s.more, 0, sizeof s.more);
-    s.get(s.instance(), &s.info);
-    s.getMore(s.instance(), &s.more);
+    // CarSignal supplies the live day/night mode even on a car without GetInfoExtension.
+    // Share this reading between the car status and CarPlay theme instead of initializing the singleton twice.
+    void *current=s.instance ? s.instance() : 0;
+    s.info.light=0;
+    if(current && s.get) { memset(&s.info,0,sizeof s.info); s.get(current,&s.info); }
+    if (!s.has || !current) return nightMoved;
+    memset(&s.more, 0, sizeof s.more);
+    s.getMore(current, &s.more);
     readFuel();
     if (s.settingsFuel) {
         const int unit = s.info.unit[0];

@@ -12,7 +12,7 @@ import re
 host, work = sys.argv[1:3]
 zoom = bool(os.environ.get('CLUSTER_ZOOM'))
 map_url = 'maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no'
-map_size = '960x720'
+map_size = '960x720' if zoom else '800x600'
 HOME, KIND = ('127.0.0.1', socket.AF_INET) if os.environ.get('FOUR') else ('::1', socket.AF_INET6)    # FOUR: over IPv4, as through the car's hotspot
 raw = lambda k: k.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 sha = lambda *p: hashlib.sha512(b''.join(p)).digest()
@@ -150,8 +150,11 @@ try:
     l = Line(port); info = l.ask('GET', '/info', {'qualifier': ['txtAirPlay']}); auth(l); z = verify(l, car); info2 = l.ask('GET', '/info'); assert info == info2
     d = {x['type']: x for x in info['displays']}
     tile = bool(os.environ.get('LIVE_TILE'))
+    assert info['nightMode'] is bool(zoom)
     for which, live in ((110, tile), (111, False)):
         screen = d[which]
+        assert screen['uiAppearanceMode'] == screen['mapAppearanceMode'] == int(bool(zoom))
+        if which == 111: assert screen['nightMode'] is bool(zoom)
         assert screen['initialViewArea'] == 0 and screen['adjacentViewAreas'] == ([1] if live else [])
         assert len(screen['viewAreas']) == (2 if live else 1)
         if which == 110:
@@ -162,11 +165,11 @@ try:
             assert area['safeArea']['drawUIOutsideSafeArea'] is False      # true takes the round corners away
             for rect, y in ((area, 0), (area['safeArea'], top)):
                 assert (rect['originXPixels'], rect['originYPixels'], rect['widthPixels'], rect['heightPixels']) == (0, y, canvas, height-y)
-    a = d[111]['viewAreas'][0]['safeArea']; assert (a['originXPixels'], a['originYPixels'], a['widthPixels'], a['heightPixels']) == (252, 54, 456, 560), a
+    a = d[111]['viewAreas'][0]['safeArea']; assert (a['originXPixels'], a['originYPixels'], a['widthPixels'], a['heightPixels']) == ((252, 54, 456, 560) if zoom else (210, 45, 380, 466)), a
     assert (d[110]['widthPixels'], d[110]['heightPixels']) == (canvas, 856)
     assert (d[111]['widthPixels'], d[111]['heightPixels']) == tuple(map(int, map_size.split('x'))) and d[111]['initialURL'] == map_url
     assert d[111]['properties'] == ['Instrument Cluster'] and d[111]['features'] == 0 and d[111]['maxFPS'] == 30
-    assert (d[111]['widthPhysical'], d[111]['heightPhysical']) == (165, 124)
+    assert (d[111]['widthPhysical'], d[111]['heightPhysical']) == ((165, 124) if zoom else (138, 104))
     assert {'altScreen', 'viewAreas'} <= set(info['extendedFeatures'])
     assert all(x['audioOutputFormats'] == 0x800 for x in info['audioFormats'] if x['type'] == 101)    # of several the phone takes the lowest
     assert info['features'] == 0x6144540380 and info['modes']['appStates'][1]['speechMode'] == -1.0 and len(info['audioFormats']) == 8 and all(x['type'] < 102 and x['audioOutputFormats'] < 0x1000 for x in info['audioFormats']) and len(info['hidDevices'][0]['hidDescriptor']) == 109
@@ -195,11 +198,17 @@ try:
     big = 17293822569102704642
     m = l.ask('SETUP', '/1', {'streams': [{'type': 110, 'streamConnectionID': big}]})['streams'][0]
     l.ask('RECORD', '/1')
-    said = [e.message() for _ in range(3)]; assert all(x[0] == 'POST /command RTSP/1.0' for x in said)
+    said = [e.message() for _ in range(6)]; assert all(x[0] == 'POST /command RTSP/1.0' for x in said)
     commands = [plistlib.loads(x[2]) for x in said]
-    assert [x['type'] for x in commands] == ['showUI', 'updateViewArea', 'forceKeyFrame']
+    assert [x['type'] for x in commands] == ['showUI', 'setNightMode', 'updateViewArea', 'forceKeyFrame', 'setNightMode', 'uiAppearanceUpdate']
     assert commands[0]['params'] == {'uuid': d[111]['uuid'], 'url': map_url}
-    assert commands[1]['params'] == {'uuid': d[111]['uuid'], 'viewAreaIndex': 0, 'animationDurationMillis': 0, 'adjacentViewAreas': []}
+    def map_theme(dark):
+        return {'type': 'setNightMode', 'params': {'uuid': d[111]['uuid'], 'nightMode': dark}}
+    def main_theme(dark):
+        return [{'type': 'setNightMode', 'params': {'nightMode': dark}},
+                {'type': 'uiAppearanceUpdate', 'params': {'uuid': d[110]['uuid'], 'appearanceMode': int(dark), 'appearanceSetting': 0}}]
+    assert commands[1] == map_theme(bool(zoom)) and commands[4:] == main_theme(bool(zoom))
+    assert commands[2]['params'] == {'uuid': d[111]['uuid'], 'viewAreaIndex': 0, 'animationDurationMillis': 0, 'adjacentViewAreas': []}
     map_replies = set()
     def acknowledge(headers):
         seq = headers['CSeq']
@@ -210,7 +219,19 @@ try:
     e.ask('POST', '/command', {'type': 'x'})
     s1, n1 = stream(m['dataPort'], z, big, f'{canvas}x856')
     said = []
-    while len(said) < 12: said.append(plistlib.loads(e.message()[2]))
+    deferred = []
+    expected_theme = main_theme(not zoom) + [map_theme(not zoom)]
+    changed_theme = []
+    while len(said) < 12 or len(changed_theme) < 3:
+        _, headers, body = e.message()
+        cmd = plistlib.loads(body)
+        if cmd['type'] in ('setNightMode', 'uiAppearanceUpdate'):
+            changed_theme.append(cmd)
+            acknowledge(headers)
+        else:
+            deferred.append(int(headers['CSeq']))
+            said.append(cmd)
+    assert changed_theme == expected_theme, changed_theme
     at = lambda b: (b[1], b[2] | b[3] << 8, b[4] | b[5] << 8)
     touches = [x['hidReport'] for x in said if x['type'] == 'hidSendReport' and x['uuid'] == '2a2a2a2a' and len(x['hidReport']) == 12]
     # The first finger alone, exactly as before: reports where the second one is not down and at the origin.
@@ -232,7 +253,8 @@ try:
         return cmd
     for _ in range(3):
         assert next_map_command() == commands[0]
-        assert next_map_command() == commands[1]
+        assert next_map_command() == map_theme(not zoom)
+        assert next_map_command() == commands[2]
     if zoom:
         for _ in range(2):
             assert next_map_command() == {'type': 'changeMapZoomLevel', 'params': {'uuid': d[111]['uuid'], 'zoomDirection': 0}}
@@ -267,24 +289,32 @@ try:
         first = update(1)                             # radio initiated; no dock press
         reply(900, 400)                               # unrelated and malformed numbers cannot consume a slot
         reply('bad')
-        reply(5)                                      # out of order, followed by delayed HID and key frame replies
-        for i in range(4, first):
-            if i != 5 and i not in map_replies: reply(None, 400 if i == 4 else 200)
+        reply(deferred[1])                            # out of order, followed by delayed HID and key frame replies
+        for i in range(deferred[0], first):
+            if i != deferred[1] and i not in map_replies: reply(None, 400 if i == deferred[0] else 200)
         if scenario == 'geometry':
             s1.sendall(config(505))                   # changed rectangle, unchanged coded dimensions
             time.sleep(2.8)
         else:
             reply()                                   # the phone omits CSeq
+            s1.sendall(config(504))
         sync()
         request({'uuid': d[111]['uuid'], 'viewAreaIndex': 0})
         request({'uuid': uuid})
         request({'uuid': uuid, 'viewAreaIndex': 9})
         request({'uuid': uuid, 'viewAreaIndex': 0})
         reply(update(0))
+        s1.sendall(config(856))
         sync()
         request({'uuid': uuid, 'viewAreaIndex': 1})
         last = update(1)
-        if scenario in ('timeout', 'silent'):
+        if scenario == 'early':
+            s1.sendall(config(504))
+            reply(last)
+            reply(update(0))                          # cancelled Home returns to the real layout
+            s1.sendall(config(856))
+            sync()
+        elif scenario in ('timeout', 'silent'):
             s1.sendall(config(504, x=float('nan')) + config(504, x=1))
             restore = update(0)                       # one recovery attempt, even if the radio stays small
             reply()                                   # late success belongs to the shrink
@@ -332,9 +362,12 @@ for x in ('by -14 dB (1: not said) within 250 ms', 'by -144 dB (1: not said) wit
 if tile:
     assert out.count("dock asks for full") == out.count("dock asks for Home") == 1
     assert 'status 400 CSeq present value 900' in out and 'CSeq invalid' in out
-    assert 'status 400 CSeq absent' in out and 'matched 4 via FIFO' in out
+    assert 'status 400 CSeq absent' in out and f'matched {deferred[0]} via FIFO' in out
     assert '[view] area 0 accepted: 1' in out and 'VideoConfig canvas 748 x 856' in out
-    if scenario == 'geometry':
+    if scenario == 'early':
+        assert 'ACK before HMI' in out and 'radio did not reach area 1' in out
+        assert out.count('[view] asked for area') == 4
+    elif scenario == 'geometry':
         assert 'area 1 confirmed by VideoConfig' in out and 'area 748 x 505' in out
     else:
         assert f'matched {first} via FIFO' in out and out.count('[view] area 1 accepted: 1') == 1
@@ -346,7 +379,7 @@ if tile:
             assert 'full video only, touch paused' in out and 'full area restored by VideoConfig' in out
         else:
             assert out.count('[view] area 0 accepted: 1') == 2
-    else:
+    elif scenario != 'early':
         assert '[view] area 1 accepted: 0' in out
 st = out.rsplit('status ', 1)[1]
 assert f'main {n1} {canvas}x856 map {n2} {map_size} broken {n2} audio 6 ended 1' in st and 'paired 1 verified 1 chip 1 session 1 offers 1 live 1 events 1' in st, st

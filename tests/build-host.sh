@@ -24,6 +24,7 @@ clang++ -std=c++17 -O1 -g -Wall -fsanitize=address,undefined tests/dns.cpp -o "$
 clang++ -std=c++17 -O1 -g -Wall -fsanitize=address,undefined tests/full.cpp -o "$T/full" & ids+=($!)
 clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -Itests/fake tests/live.cpp -o "$T/live" & ids+=($!)
 clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/car.cpp -o "$T/car" & ids+=($!)
+clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/night.cpp -o "$T/night" & ids+=($!)
 clang++ -std=c++17 -O1 -g -w -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/cluster.cpp -o "$T/cluster" & ids+=($!)
 clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined tests/carlife.cpp "$T"/br/*.o -o "$T/carlife" & ids+=($!)
 for i in "${ids[@]}"; do wait "$i"; done

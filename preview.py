@@ -156,13 +156,18 @@ view.grabWindow().save(str(base/'out/settings-general.png'))
 for idx in (0, 1, 2):
     root.setProperty('theme', idx); QTest.qWait(20)
     calls.clear(); press(f'themeOption{idx}'); assert calls == [19 + idx], (idx, calls)
+assert root.property('carPlayTheme') == 0
+for idx in (0, 1, 2):
+    root.setProperty('carPlayTheme', idx); QTest.qWait(20)
+    calls.clear(); press(f'carPlayThemeOption{idx}'); assert calls == [32 + idx], (idx, calls)
+root.setProperty('carPlayTheme', 0)
 for tab, width in (('settingsTab0', None), ('settingsTab1', None), ('settingsTab2', None)):
     t = find(root, tab).childItems()[0]
     assert t.property('text') and t.width() < find(root, tab).width(), tab
 calls.clear(); press('settingsDashEntry'); QTest.qWait(30)
 assert root.property('settingsTab') == 1 and find(root, 'dashTab').property('visible')
 view.grabWindow().save(str(base/'out/settings-dash.png'))
-assert root.property('mapSide') == 3 and root.property('mapSize') == 3
+assert root.property('mapSide') == 3 and root.property('mapSize') == 2
 for idx in (0, 1, 2):
     root.setProperty('mapView', idx); QTest.qWait(20)
     calls.clear(); press(f'mapViewOption{idx}'); assert calls == [256 + idx], (idx, calls)
@@ -198,13 +203,13 @@ root.setProperty('mapZoom', 5)
 for eta, want in ((1, 256 + 32), (0, 256 + 32 + 1)):
     root.setProperty('mapEta', eta); QTest.qWait(20)
     calls.clear(); press('mapEtaSwitch'); assert calls == [want], (eta, calls)
-calls.clear(); press('settingsReset'); assert calls == [256, 275, 289, 307, 325], calls
+calls.clear(); press('settingsReset'); assert calls == [256, 275, 289, 306, 325], calls
 assert find(root, 'settingsReset').mapToItem(root, QPointF(0, 0)).y() > 700
 assert find(root, 'settingsNote').width() < root.width() - 72 - 100
-root.setProperty('mapView', 0); root.setProperty('mapSide', 3); root.setProperty('mapEta', 1); root.setProperty('mapSize', 3); root.setProperty('mapZoom', 5); QTest.qWait(20)
+root.setProperty('mapView', 0); root.setProperty('mapSide', 3); root.setProperty('mapEta', 1); root.setProperty('mapSize', 2); root.setProperty('mapZoom', 5); QTest.qWait(20)
 calls.clear(); press('settingsTab0'); QTest.qWait(30)
 assert root.property('settingsTab') == 0
-assert any(c.property('text') == '地图 + 导航 · 960 × 720 · 标准 · 到达时间开' for c in find(root, 'settingsDashEntry').childItems()), [c.property('text') for c in find(root, 'settingsDashEntry').childItems()]
+assert any(c.property('text') == '地图 + 导航 · 800 × 600 · 标准 · 到达时间开' for c in find(root, 'settingsDashEntry').childItems()), [c.property('text') for c in find(root, 'settingsDashEntry').childItems()]
 calls.clear(); press('settingsDone'); QTest.qWait(30)
 assert root.property('showSettings') is False and root.property('settingsTab') == 0
 calls.clear(); press('tabSettingsTap'); QTest.qWait(30)

@@ -33,6 +33,7 @@ extern "C" void cl_free(void *p) { ihu_free(p); }
 #include "libraries.h"
 #include "full.h"
 #include "car.h"
+#include "night.h"
 #include "aoaprobe.h"
 #undef ihu_log
 static QString text(const wchar_t *s) { return QString::fromWCharArray((const ushort_t *)s, (int)ihu_wcslen(s)); }
@@ -123,6 +124,7 @@ static void mainWant() { shared::area->wantMain=1; }
 static const hw::Byte *mainPeek(hw::U &n,hw::U &w,hw::U &h,bool) {
   if(resumed) { resumed=false; input.attach(shared::area); mainWant(); }
   if(!input.step(GetTickCount())) return 0;
+  hw::motion.inputTag=input.queue.tag;
   n=input.size;
   if(projection::inspect(input.data,n).mask&projection::NalSps) { w=(unsigned)input.w; h=(unsigned)input.h; }
   return input.data;
@@ -161,7 +163,7 @@ public:
   int qt_metacall(QMetaObject::Call, int id, void **) override { return id; }
 protected:
   void timerEvent(QTimerEvent *) override {
-    if(shared::area && shared::area->status.now && hw::motion.takes.get() && hw::motion.ready.get()==hw::Motion::Fresh)
+    if(shared::area && shared::area->status.now && hw::motion.takes.get() && (hw::motion.ready.get()==hw::Motion::Fresh || hw::redraw.get()))
       view->as<QQuickWindow>()->update();
   }
 private:
@@ -197,9 +199,17 @@ public:
   }
 
   /* A change of place begins, or only a swipe: agree, and stay visible until it is known how it ends. */
-  void onWill() { whole.begins(GetTickCount()); described = 0; settle = SETTLE; ivi.will_done(sysui, 1 /* no capture */); }
+  void onWill() {
+    whole.begins(GetTickCount()); described = 0; settle = SETTLE;
+    if(shown && dynamic() && !appHome && !settingsOpen) { hw::willAt.put(whole.moveAt|1); view->as<QQuickWindow>()->update(); }
+    ivi.will_done(sysui, 1 /* no capture */);
+  }
+  void endMove() {
+    if(hw::willAt.take()) view->as<QQuickWindow>()->update();
+    look();
+  }
   /* It is done. Answer at once: waiting for a new frame leaves the unit's spinner up. */
-  void onDid() { whole.ends(); look(); ivi.did_done(sysui, 0 /* drawn */); settle = SETTLE; }
+  void onDid() { whole.ends(); endMove(); ivi.did_done(sysui, 0 /* drawn */); settle = SETTLE; }
   void onFrame() { if (!frames++) ihu_log(L"[host] first frame"); }
   void askFull() { ihu_log(L"[host] asking for full screen, %u", whole.asked); if (sysui) ivi.full_screen(sysui); }
   void closeSettings() {
@@ -287,19 +297,23 @@ public:
   }
   void watch() {
     const unsigned confirmed=currentArea();
-    const bool tile=last.state==TILE && confirmed==shared::Tile;
+    const bool animate=(confirmed==shared::Whole || confirmed==shared::Tile) && (shared::tag()&3);
+    const bool tile=last.state==TILE && (animate || confirmed==shared::Tile);
     const bool live=shared::area && running==1 && shown && shared::area->status.now && !hw::ended.get() && !hw::broken.get();
     const auto video=shared::mainVideo((!live || appHome || settingsOpen) ? shared::Hidden : last.state==TILE ? shared::Tile : shared::Whole,confirmed);
+    const bool picture=video.show || (animate && video.decode);
+    hw::animate.put(animate && video.decode);
+    if(!picture) { hw::willAt.put(0); hw::blockTouch.put(0); }
     // The picture is drawn line for line, both in the tile and on the whole screen: a touch stands for its own point
     if(touchWide!=shared::MainWidth) { touchWide=shared::MainWidth; hw::across.put(touchWide); set("touchWide",touchWide); }
-    if(shown && (video.show && tile)!=(hw::tile.get()!=0)) position(video.show && tile);
+    if(shown && (picture && tile)!=(hw::tile.get()!=0)) position(picture && tile);
     hw::motion.takes.put(video.decode);
-    if(video.show!=(watching.get()!=0)) {
-      watching.put(video.show);
-      set("playing",video.show);
+    if(picture!=(watching.get()!=0)) {
+      watching.put(picture);
+      set("playing",picture);
       view->as<QQuickWindow>()->update();
-      ihu_log(video.show ? L"[host] CarPlay on the screen" : L"[host] CarPlay off the screen, %u pictures drawn",hw::motion.drawn.get());
-    } else if(video.decode && hw::motion.ready.get()==hw::Motion::Fresh) view->as<QQuickWindow>()->update();
+      ihu_log(picture ? L"[host] CarPlay on the screen" : L"[host] CarPlay off the screen, %u pictures drawn",hw::motion.drawn.get());
+    } else if(video.decode && (hw::motion.ready.get()==hw::Motion::Fresh || hw::redraw.get())) view->as<QQuickWindow>()->update();
     const int bad=(int)(hw::broken.get() ? hw::broken.get() : hw::ended.get()&0xffff);
     if(bad!=mainError) { mainError=bad; set("mainError",bad); }
   }
@@ -440,7 +454,13 @@ public:
     set("blue",blue);
   }
   void onProbe(int what) {
-    if(what>=0x1000000) { if(shared::area && watching.get() && currentArea()!=shared::Unknown) shared::touch((unsigned)what&0xffffff); return; }
+    if(what>=0x1000000) {
+      const unsigned area=currentArea(),target=last.state==TILE ? shared::Tile : shared::Whole;
+      const unsigned shape=shared::tag()&3,word=(unsigned)what&0xffffff;
+      const bool moving=whole.moving || hw::blockTouch.get() || (area && area!=target) || (area && shape && shape!=target);
+      if(shared::area && watching.get() && area!=shared::Unknown && (!moving || !(word&(1u<<20)))) shared::touch(word);
+      return;
+    }
     if(libraries::state==libraries::Working) return;
     if(what>=0x100 && what<0x200) {
       // What the driver display shows (cluster.h): 256, 16 for each setting, and what was chosen
@@ -461,7 +481,7 @@ public:
       set("fpsBadge",on ? 1 : 0);
       return;
     }
-    if(what==30 || what==31) { settingsOpen=(what==30); return; }
+    if(what==30 || what==31) { settingsOpen=(what==30); watch(); return; }
     if(what==6) { if(running!=1 && blue!=1) { libraries::start(g_base); showLibraries(); } return; }
     if(what==7 || what==8) {
       const bool done=boot::set(g_base,g_dir,what==7),now=boot::wanted(g_base);
@@ -509,6 +529,11 @@ if(what==22) {
     if(what>=15 && what<=17) { setRoute(what-15); return; }
     if(what>=19 && what<=21) { setTheme(what-19); return; }
     if(what>=25 && what<=28) { setDuck(what-25); return; }
+    if(what>=32 && what<=34) {
+      if(night::selectMode(g_base,(unsigned)(what-32))) set("carPlayTheme",night::selected);
+      else ihu_log(L"[host] could not save the CarPlay theme");
+      return;
+    }
     if(what==18) {
       if(appHome) { appHome=0; set("appHome",0); }
       closeSettings();
@@ -603,6 +628,7 @@ if(what==22) {
     }
     set("appHome",0);
     if(shared::open()) { startDecoder(); voice::begin(); }
+    night::begin(g_base); set("carPlayTheme",night::selected);
     readStatus();
     if(shared::area) {
       fullSeen=shared::area->wantFull; homeSeen=shared::area->wentHome;
@@ -648,6 +674,7 @@ protected:
       }
     }
     if(car::beat()) showCar();
+    night::poll((unsigned)car::s.info.light,car::s.readAt);
     { static unsigned aoaLast=0xFFFFFFFFu; const unsigned aoaNow=aoaprobe::stage | (aoaprobe::state<<8); if(aoaNow!=aoaLast) { aoaLast=aoaNow; if(aoaprobe::state) showAoa(); } }
     {
       static unsigned probeWas=0;
@@ -672,7 +699,7 @@ protected:
     watch();
     // Without a live tile the app automatically asks for the whole screen (full.h).
     // Not after Home, or nobody could leave it.
-    if (whole.stuck(GetTickCount())) { ihu_log(L"[host] the car does not say how the move ended"); look(); }
+    if (whole.stuck(GetTickCount())) { ihu_log(L"[host] the car does not say how the move ended"); endMove(); }
     if (!leftAlone && !appHome && !settingsOpen && last.state == TILE && whole.ask(GetTickCount())) askFull();
     if (settle > 0) {                                    /* the unit may settle the place a little after its signal */
       settle--;
@@ -741,7 +768,8 @@ private:
         set("placeHeight", place.h);
         set("banner", banner);
         set("full", l.state == FULL);
-        position(l.state==TILE && currentArea()==shared::Tile);
+        const unsigned confirmed=currentArea();
+        position(l.state==TILE && (confirmed==shared::Tile || (confirmed==shared::Whole && (shared::tag()&3))));
         if(shown) watch();   // gate touch and drawing before the next timer tick
       }
     }

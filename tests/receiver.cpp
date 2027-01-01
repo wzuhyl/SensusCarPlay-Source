@@ -173,5 +173,6 @@ int main(int c,char **v) {
     assert(s.step==check::StepDone && !s.problem && s.wall==(refuse?5u:1u) && s.shown==1 && s.phone && s.asked==200 && s.joined==1 && s.chip==1 && s.ms>=39000 && s.display==2 && s.exported==1 && !refs && !wallOpen && open_.empty());
     assert(proof>1068 && signs==2 && asked.find("GET /ctrl-int/1/connect HTTP/1.1\r\nHost: private.local.\r\n")==0 && asked.find("AirPlay-Receiver-Device-ID: ")!=asked.npos);
     assert(disk[Data+L"identity.bin"].size()==sizeof(pairing::Me) && disk.count(L"\\UH1\\SensusCarPlay\\odbiornik.txt") && said.find("rivate")==said.npos && said.find("sums 1")!=said.npos); disk[Data+L"mapa.h264"]=Bytes(9,1); const size_t others=disk.size(); size_t mine=0; for(auto &f:disk) mine+=!f.first.compare(0,Data.size(),Data); disk[Data+L"tile-video"]=Bytes(1,1);
-    assert(mine>=3 && !wipe::run(base) && disk.size()==others-mine+1 && disk.count(Data+L"tile-video") && disk.count(L"\\UH1\\SensusCarPlay\\odbiornik.txt")); puts("OK"); fflush(stdout); _Exit(0);
+    disk[Data+L"theme"]=Bytes(2,1);
+    assert(mine>=3 && !wipe::run(base) && disk.size()==others-mine+2 && disk.count(Data+L"tile-video") && disk.count(Data+L"theme") && disk.count(L"\\UH1\\SensusCarPlay\\odbiornik.txt")); puts("OK"); fflush(stdout); _Exit(0);
 }
