@@ -4,7 +4,7 @@
 
 ## 商店仓库产物
 
-产物在 `out/package`。若把 [SPAppstore-SampleRepo](https://github.com/aaayd/SPAppstore-SampleRepo) 放在与本目录同级的 `SPAppstore-SampleRepo` 目录，`build.py` 会顺带生成 CarPlay Lab 的商店仓库到 `out/repo-0x000000EB`（也可用 `repo-tool.py` 手动 `init` / `add` / `check`）。
+产物在 `out/package`。若把 [SPAppstore-SampleRepo](https://github.com/aaayd/SPAppstore-SampleRepo) 放在与本目录同级的 `SPAppstore-SampleRepo` 目录，`build.py` 会顺带生成 SensusBridge 的商店仓库到 `out/repo-0x000000EB`（也可用 `repo-tool.py` 手动 `init` / `add` / `check`）。
 
 
 ## 打包 U 盘 VBF
@@ -13,7 +13,7 @@
 
 ```sh
 python deploy-vbf.py pack out/package out/vbf --part 31667039 --sw-version DO --app-version 1.0.34-beta-cn
-python tools/verify_vbf.py path/to/CarPlayLab.vbf --app-version 78
+python tools/verify_vbf.py path/to/SensusBridge.vbf --app-version 78
 ```
 
 打包无 Homebrew 冷启动封装 VBF（模板可用任意 31494215 外壳，如 `AppStore_v18.vbf` 或之前构建的封装；1.0.16 起外壳字母 `ZZ` 已用尽，下面以 1.0.15 为例）：

@@ -61,7 +61,7 @@ static int layoutFailure() {
            !socketpair(AF_UNIX,SOCK_STREAM,0,video));
     session::owner=&session::lines[0]; session::owner->line=control[0];
     session::events.line=events[0]; session::events.wanted=true;
-    session::screen[0].line=video[0]; session::screen[0].wanted=true; session::screen[0].count=1;
+    session::screen[0].line=video[0]; session::screen[0].wanted=session::screen[0].ready=true; session::screen[0].count=1;
     session::screen[1].line=sock::None; session::screen[1].map=true;
     session::offerTile=true; s.now=1;
     session::resize.reset(shared::Whole);
@@ -97,7 +97,8 @@ static int videoRecovery() {
     session::owner=&session::lines[0]; session::owner->line=control[0];
     session::events.line=events[0]; session::events.wanted=true;
     auto &main=session::screen[0];
-    main.line=video[0]; main.wanted=true; main.count=1; main.pictures=&s.main;
+    main.line=video[0]; main.wanted=main.ready=true; main.count=1; main.pictures=&s.main;
+    main.configMask=session::Stream::Configured;         // cached SPS/PPS from its original VideoConfig
     auto &map=session::screen[1];
     map.line=sock::None; map.map=true; map.pictures=&s.map;
     s.now=1; memory.place=shared::Whole;
@@ -136,9 +137,134 @@ static int videoRecovery() {
     puts("main video and map session recovery: OK");
     return 0;
 }
+static void resetLines(check::Status &s,shared::Area &memory) {
+    using namespace session;
+    shared::area=&memory; shared::clear(); status=&s;
+    for(auto &d:door) d=sock::None;
+    for(auto &l:lines) l.line=sock::None;
+    for(auto &v:screen) v.line=sock::None;
+    events.line=sock::None; screen[1].map=true;
+    screen[0].pictures=&s.main; screen[1].pictures=&s.map;
+    screen[0].w=&s.mainWidth; screen[0].h=&s.mainHeight;
+    screen[1].w=&s.mapWidth; screen[1].h=&s.mapHeight;
+}
+static int reviewStreams() {
+    using namespace session;
+    static shared::Area memory;
+    static check::Status s;
+    resetLines(s,memory);
+    const u8 secret[32]={};
+    alignas(8) const u8 key[]={0,0,0,1,0x65,0,0,0};
+    auto &main=screen[0]; auto &map=screen[1];
+    // Startup must have a bounded deadline even with keepalive/clock traffic.
+    // Test no SETUP, SETUP without TCP, and TCP without decoder configuration.
+    for(unsigned scenario=0;scenario<3;scenario++) {
+        int control[2],event[2],video[2];
+        assert(!socketpair(AF_UNIX,SOCK_STREAM,0,control) && !socketpair(AF_UNIX,SOCK_STREAM,0,event));
+        owner=&lines[0]; owner->line=control[0]; events.line=event[0]; events.wanted=true;
+        s.now=1; memory.place=shared::Whole;
+        events.recordAt=GetTickCount()-MainStartMost-1;
+        if(scenario) { main.begin(secret,"44"); main.interruptedAt=events.recordAt; }
+        if(scenario==2) {
+            assert(!socketpair(AF_UNIX,SOCK_STREAM,0,video)); main.line=video[0]; main.count=1;
+            main.picture(key,5); assert(!main.ready);         // IDR without SPS/PPS cannot start a decoder
+        }
+        resize.reset(); resize.step();
+        assert(memory.viewChanging && resize.paused());
+        heard=GetTickCount(); checkOwner();
+        assert(!owner && !s.now && !memory.viewChanging);
+        ::close(control[1]); ::close(event[1]); if(scenario==2) ::close(video[1]);
+    }
+    int control[2],event[2],video[2],instrument[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,control) && !socketpair(AF_UNIX,SOCK_STREAM,0,event) &&
+           !socketpair(AF_UNIX,SOCK_STREAM,0,video) && !socketpair(AF_UNIX,SOCK_STREAM,0,instrument));
+    owner=&lines[0]; owner->line=control[0]; owner->c.begin(secret,"Control-Salt","r","w");
+    events.line=event[0]; events.wanted=true; events.recordAt=GetTickCount()|1;
+    main.line=video[0]; main.count=1; main.wanted=main.ready=true; main.configMask=Stream::Configured;
+    s.now=1; memory.place=shared::Whole; resize.reset();
+    const unsigned old=shared::epoch(); memory.drawnEpoch=old;
+    static plist::Writer command; u8 body[256];
+    Node *root=command.dict(),*streams=command.set(root,"streams",command.array());
+    command.set(command.add(streams,command.dict()),"type",110u);
+    Request teardown{}; teardown.method="TEARDOWN"; teardown.methodSize=8; teardown.path="/1"; teardown.pathSize=2;
+    teardown.body=body; teardown.size=command.finish(root,body,sizeof body);
+    assert(owner->handle(teardown));
+    assert(s.now && !main.ready && !main.wanted && main.line==sock::None && shared::epoch()!=old && !memory.drawnEpoch && memory.viewChanging);
+    ::close(video[1]);
+    memory.place=shared::Hidden; main.interruptedAt=GetTickCount()-60000; heard=GetTickCount(); checkOwner();
+    assert(owner && s.now);                               // a hidden central screen can keep the map session
+    memory.place=shared::Whole;
+    // Another SETUP creates a new epoch, cannot reuse its old frame or finger,
+    // and continues the recovery deadline instead of postponing it indefinitely.
+    const unsigned waiting=main.interruptedAt;
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,video)); main.begin(secret,"45"); main.line=video[0]; main.configMask=Stream::Configured;
+    assert(main.interruptedAt==waiting && !main.ready);
+    main.picture(key,5); resize.step(); assert(main.ready && !memory.viewChanging);
+    // A lost instrument stream invalidates the displayed epoch and starts a
+    // fresh, bounded showUI retry even when the previous stream had pictures.
+    map.line=instrument[0]; map.wanted=map.ready=true; map.count=7; map.configMask=Stream::Configured;
+    mapTries=4; mapAsked=GetTickCount()-60000;
+    const unsigned mapOld=mapEpoch(); ::close(instrument[1]); map.read();
+    assert(!map.ready && map.mapRetry && mapEpoch()!=mapOld && wantMap);
+    heard=GetTickCount(); const unsigned cseq=events.cseq; step(0);
+    assert(owner && mapTries==1 && events.cseq>cseq);
+    for(unsigned i=0;i<5;i++) { mapAsked=GetTickCount()-6000; heard=GetTickCount(); step(0); }
+    assert(owner && mapTries==4);
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,instrument)); map.line=instrument[0]; map.picture(key,5);
+    assert(map.ready && !map.interruptedAt);
+    endSession(); lines[0].end(); ::close(control[1]); ::close(event[1]); ::close(video[1]); ::close(instrument[1]);
+    puts("main startup, explicit teardown and instrument reconnect: OK"); return 0;
+}
+static int reviewReplies() {
+    using namespace session;
+    static shared::Area memory; static check::Status s; resetLines(s,memory);
+    replies.clear(); restartMapZoom();
+    zoomSeq=10; cluster::zoomStarted(cluster::Nearer); replies.sent(10); replies.sent(11);
+    auto receive=[](const char *text) {
+        Request r{}; unsigned n=0;
+        assert(parse((const u8*)text,strlen(text),r,n)==1);
+        auto reply=takeReply(r); mapReply(reply.matched,reply.code); return reply;
+    };
+    assert(!receive("RTSP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n").matched);
+    assert(zoomSeq==10 && cluster::zoomAcknowledged==cluster::Middle);
+    assert(receive("RTSP/1.0 200 OK\r\nCSeq: 10\r\n\r\n").matched==10);
+    assert(!zoomSeq && cluster::zoomAcknowledged==cluster::Middle+1);
+    assert(!receive("RTSP/1.0 200 OK\r\nCSeq: 10\r\n\r\n").matched);
+    zoomSeq=12; zoomAt=GetTickCount()-ReplyMost; cluster::zoomStarted(cluster::Nearer); replies.sent(12);
+    assert(!receive("RTSP/1.0 200 OK\r\n\r\n").matched); expireMapReplies(GetTickCount());
+    assert(!zoomSeq && cluster::zoomUnknown && cluster::due(10,GetTickCount())!=cluster::Nearer);
+    puts("unnumbered event reply isolation: OK"); return 0;
+}
+static int reviewResolution(const char *work) {
+    using namespace session;
+    static shared::Area memory; static check::Status s; resetLines(s,memory);
+    dir=work; cluster::home=L"";
+    auto width=[](unsigned n) {
+        plist::Reader p; assert(p.open(message,n)); const auto displays=p.get(p.root(),"displays");
+        for(unsigned i=0;i<p.items(displays);i++) { const auto d=p.item(displays,i); if(p.small(p.get(d,"type"))==111) return p.small(p.get(d,"widthPixels")); }
+        return 0u;
+    };
+    int old[2],next[2]; assert(!socketpair(AF_UNIX,SOCK_STREAM,0,old) && !socketpair(AF_UNIX,SOCK_STREAM,0,next));
+    std::ofstream(dir+"/map-view",std::ios::binary).write("ADBDF2",6);
+    cluster::read(); owner=&lines[0]; owner->line=old[0]; s.now=1;
+    assert(width(owner->describe())==960);
+    std::ofstream(dir+"/map-view",std::ios::binary).write("ADBCF2",6); memory.mapAsk++;
+    bool reconnect=false; assert(cluster::readActive(reconnect) && reconnect && cluster::width()==960);
+    lines[1].line=next[0]; assert(width(lines[1].describe())==800 && cluster::width()==960 && width(owner->describe())==960);
+    std::ofstream(dir+"/map-view",std::ios::binary).write("ADBBF2",6); memory.mapAsk++;
+    static plist::Writer build; u8 body[256]; Request r{}; r.body=body; r.size=build.finish(build.dict(),body,sizeof body);
+    assert(lines[1].session(r) && owner==&lines[1] && cluster::width()==800);
+    assert(cluster::readActive(reconnect) && reconnect && cluster::width()==800);
+    assert(width(owner->describe())==800);
+    lines[1].end(); ::close(old[1]); ::close(next[1]);
+    puts("per-control-line instrument geometry: OK"); return 0;
+}
 int main(int n,char **a) {
     if(n==2 && !strcmp(a[1],"--layout-failure")) return layoutFailure();
     if(n==2 && !strcmp(a[1],"--video-recovery")) return videoRecovery();
+    if(n==2 && !strcmp(a[1],"--review-streams")) return reviewStreams();
+    if(n==2 && !strcmp(a[1],"--review-replies")) return reviewReplies();
+    if(n==3 && !strcmp(a[1],"--review-resolution")) return reviewResolution(a[2]);
     static check::Status s; signal(SIGPIPE,SIG_IGN);
     dir=a[1];
     sock::four=getenv("FOUR")!=0;
@@ -200,7 +326,7 @@ int main(int n,char **a) {
                 shared::area->drawnEpoch=shared::epoch();
             }
         } else shared::area->viewingAt=shared::area->drawnTag=shared::area->drawnEpoch=0;
-        if(s.main && !shared::area->fingers) { for(unsigned v:{100u|200u<<10|1u<<20,300u|500u<<10|3u<<20,310u|510u<<10|3u<<20,310u|510u<<10,120u|220u<<10|1u<<20,600u|400u<<10|1u<<20|1u<<23}) shared::touch(v); shared::area->wantMain=1; for(unsigned k:{3u,4u,5u}) shared::press(k); } auto &a=*shared::area; if(a.micRate==44100 && !a.micIn) { for(unsigned i=0;i<1000;i++) a.mic[i]=(short)i; a.micIn=1000; a.taken=1; session::patience=700; }  static unsigned since_; if(a.taken==1 && !a.returned) { if(!since_) since_=GetTickCount(); if(GetTickCount()-since_>300) a.returned=1; } if(a.returned==1 && a.taken==1 && session::sound_==session::Theirs) a.taken=2; if(a.taken==2 && session::sound_==session::Taken) { a.taken=3; shared::press(3); } if(FILE *f=fopen((dir+"/stop").c_str(),"r")) { fclose(f); break; } }
+        if(s.main && !shared::area->fingers) { for(unsigned v:{100u|200u<<10|1u<<20,300u|500u<<10|3u<<20,310u|510u<<10|3u<<20,310u|510u<<10,120u|220u<<10|1u<<20,600u|400u<<10|1u<<20|1u<<23}) shared::touch(v); shared::area->wantMain=1; for(unsigned k:{3u,4u,5u}) shared::press(k); } auto &a=*shared::area; if(shared::Microphone::rate(a.mic.ticket())==44100 && !a.mic.in) { const unsigned ticket=a.mic.ticket(); unsigned at=0; assert(a.mic.writable(ticket,at)>=1000); for(unsigned i=0;i<1000;i++) a.mic.data[(at+i)%shared::Microphone::Size]=(short)i; a.mic.commit(ticket,at+1000); a.taken=1; session::patience=700; }  static unsigned since_; if(a.taken==1 && !a.returned) { if(!since_) since_=GetTickCount(); if(GetTickCount()-since_>300) a.returned=1; } if(a.returned==1 && a.taken==1 && session::sound_==session::Theirs) a.taken=2; if(a.taken==2 && session::sound_==session::Taken) { a.taken=3; shared::press(3); } if(FILE *f=fopen((dir+"/stop").c_str(),"r")) { fclose(f); break; } }
     session::finish();
     if(session::contact[0].down || session::contact[1].down) { puts("a finger stays down"); return 3; }
     std::ofstream(dir+"/sound",std::ios::binary).write((const char*)shared::area->sound[0].data,7680);

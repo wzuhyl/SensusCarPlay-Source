@@ -107,7 +107,7 @@ def close_files(files):
 class Http:
     def __init__(self, retries):
         self.session = requests.Session()
-        self.session.headers['User-Agent'] = 'CarPlayLab-release-sync/1.0'
+        self.session.headers['User-Agent'] = 'SensusBridge-release-sync/1.0'
         self.retries = retries
         self.retry_base = 1.0
 

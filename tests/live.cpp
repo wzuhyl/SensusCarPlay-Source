@@ -17,7 +17,7 @@ int wsprintfW(wchar_t *to,const wchar_t *f,...) { std::wstring s(f); for(size_t 
 // The thread is only noted; the test does its rounds
 HANDLE CreateThread(void*,DWORD,DWORD(*)(void*),void*,DWORD,DWORD*) { return (HANDLE)9; } DWORD WaitForSingleObject(HANDLE,DWORD) { return live::run(0); }
 int main() {
-    const std::wstring A=L"\\q\\data\\a.txt",B=L"\\q\\data\\b.txt",O=L"\\UH1\\CarPlayLab\\"; const wchar_t *names[]={L"a.txt",L"b.txt",L"none.txt"};
+    const std::wstring A=L"\\q\\data\\a.txt",B=L"\\q\\data\\b.txt",O=L"\\UH1\\SensusBridge\\"; const wchar_t *names[]={L"a.txt",L"b.txt",L"none.txt"};
     disk[A]="first\r\n"; disk[B]=std::string(20000,'b');
     live::begin(L"\\q\\",names,3,1000); assert(clock_>=1000 && clock_<1100);           // a stick that does not answer holds the start up no longer
     live::pass(); assert(!said && !live::folder[0] && disk.size()==2);                 // no stick

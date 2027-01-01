@@ -1,8 +1,10 @@
-# CarPlay Lab
+# SensusBridge
 
-An independent CarPlay receiver for Volvo Sensus IHU 3.2 with CarPlay on the centre screen and a separate map on the driver display. Package 0x000000EB can be installed alongside the original CN 0x000000EA and upstream 0x000000E9. Use one receiver at a time and stop the other app's autostart and connection before switching. This is an unofficial project. The development branch has no published CarPlay Lab package yet.
+An independent CarPlay receiver for Volvo Sensus IHU 3.2 with CarPlay on the centre screen and a separate map on the driver display. Package 0x000000EB can be installed alongside the original CN 0x000000EA and upstream 0x000000E9. Use one receiver at a time and stop the other app's autostart and connection before switching. This is an unofficial project. The development branch has no published SensusBridge package yet.
 
 Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+
+This fork also isolates microphone capture across sessions, stops capture after an unsafe driver cleanup, bounds startup and stream recovery, protects the instrument renderer's frame, and retries the separate navigation output after its cooldown. Relative zoom steps require a numbered reply. Whole-screen and tile layouts can be confirmed by a newly rendered frame.
 
 ## iPhone 连不上时
 
@@ -11,7 +13,7 @@ Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
 1. 在车机设置里关闭“Apple CarPlay 自动启动”。
 2. 插上 iPhone，手动打开一次车机自带的 CarPlay。
 3. 拔掉 iPhone。
-4. 打开 CarPlay Lab，点击 **连接 CarPlay**。
+4. 打开 SensusBridge，点击 **连接 CarPlay**。
 5. 此时再插上 iPhone。
 
 这只是绕行办法，不一定每台车都有效。如果无效，请带上车型与年份、IHU 版本、iOS 版本，以及 **工程模式 → 保存日志到 U 盘** 的日志报告到 [本 fork](https://github.com/wzuhyl/SensusCarPlay-Source) 反馈。

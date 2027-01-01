@@ -188,7 +188,33 @@ static void transitions() {
     a.step(Tile,back,0,false,0,2200);
     assert(!a.hold && !a.again);
 }
-int main() {
+static void slowMapRestart() {
+    source={s_over,s_pause,s_peek,s_pop,s_want,nullptr,s_epoch};
+    motion.takes.put(1);
+    std::thread e(engine),d([]{ run(0); });
+    put(11,5000,640,480);
+    for(unsigned i=0;i<2000 && !motion.ready.get();i++) Sleep(1);
+    assert(motion.claim(Motion::Fresh,Motion::Drawing));
+    const U old=motion.epoch;
+    ++sourceEpoch; put(22,5000,960,720);
+    // The plane can take longer than the former 200 ms timeout. Both the
+    // packed pixels and their dimensions belong to it until it releases them.
+    Sleep(450);
+    assert(motion.ready.get()==Motion::Drawing && motion.epoch==old && motion.vw==640 && motion.vh==480);
+    assert(motion.pixels[0]==11 && motion.pixels[640*480]==(11^0x80));
+    motion.ready.put(Motion::Empty);
+    for(unsigned i=0;i<2000 && !motion.ready.get();i++) Sleep(1);
+    assert(motion.claim(Motion::Fresh,Motion::Drawing) && motion.epoch==sourceEpoch && motion.vw==960 && motion.vh==720);
+    assert(motion.pixels[0]==22 && motion.pixels[960*720]==(22^0x80));
+    ++sourceEpoch; put(33,5000,800,600); Sleep(100);
+    stop=true; d.join();                                  // stopping never waits for an abandoned packed frame
+    assert(motion.ready.get()==Motion::Drawing && motion.pixels[0]==22 && motion.vw==960);
+    motion.ready.put(Motion::Empty);
+    alive=false; e.join();
+    assert(!buffers && opened==closed); puts("slow instrument frame release: OK");
+}
+int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"map-frame")) { slowMapRestart(); return 0; }
     transitions();
     trials();
     // Check both byte orders, ambiguous pixels and a bad sample in the UV plane.

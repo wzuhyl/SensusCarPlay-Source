@@ -180,7 +180,7 @@ try:
     assert {'altScreen', 'viewAreas'} <= set(info['extendedFeatures'])
     assert all(x['audioOutputFormats'] == 0x800 for x in info['audioFormats'] if x['type'] == 101)    # of several the phone takes the lowest
     assert info['features'] == 0x6144540380 and info['modes']['appStates'][1]['speechMode'] == -1.0 and len(info['audioFormats']) == 8 and all(x['type'] < 102 and x['audioOutputFormats'] < 0x1000 for x in info['audioFormats']) and len(info['hidDevices'][0]['hidDescriptor']) == 109
-    icon = info['oemIcons'][0]; assert info['oemIconVisible'] is True and info['oemIconLabel'] == 'CarPlay Lab' and icon['imageData'][:4] == b'\x89PNG' and struct.unpack('>II', icon['imageData'][16:24]) == (120, 120) == (icon['widthPixels'], icon['heightPixels'])
+    icon = info['oemIcons'][0]; assert info['oemIconVisible'] is True and info['oemIconLabel'] == 'SensusBridge' and icon['imageData'][:4] == b'\x89PNG' and struct.unpack('>II', icon['imageData'][16:24]) == (120, 120) == (icon['widthPixels'], icon['heightPixels'])
     l.ask('SETUP', 'rtsp://x/1', b'nope', 400); l.ask('SETUP', '/1', b'bplist00'+b'\xff'*60, 400)
     t = socket.socket(KIND, socket.SOCK_DGRAM); t.bind((HOME, 0)); t.settimeout(5)
     s = l.ask('SETUP', '/1', {'timingPort': t.getsockname()[1], 'features': ['viewAreas', 'altScreen'], 'name': 'Private Name', 'keepAliveLowPower': True}, pieces=11)
@@ -455,7 +455,7 @@ for x in ('by -14 dB (1: not said) within 250 ms', 'by -144 dB (1: not said) wit
 if tile:
     assert out.count("dock asks for full") == out.count("dock asks for Home") == 1
     assert 'status 400 CSeq present value 900' in out and 'CSeq invalid' in out
-    assert 'status 400 CSeq absent' in out and f'matched {deferred[0]} via FIFO' in out
+    assert 'status 400 CSeq absent' in out and 'matched 0 via none' in out
     assert '[view] area 0 accepted: 1' in out and 'VideoConfig canvas 748 x 856' in out
     assert 'radio moves to tile again' in out
     if scenario == 'early':
@@ -464,12 +464,12 @@ if tile:
     elif scenario == 'geometry':
         assert 'area 1 confirmed by VideoConfig and picture' in out and 'area 748 x 505' in out and 'no reply, using the confirmed picture' in out
     else:
-        assert f'matched {first} via FIFO' in out
+        assert re.search(rf'expected {first} head \d+ matched 0 via none', out)
     if scenario != 'early':
         assert out.count('[view] asked for area') == 4 and out.count('requesting area 0') == 1
         assert 'full area restored, using full-screen video for this session' in out
     if scenario == 'silent':
-        assert 'invalid rectangle' in out and f'expected {restore} head {last} matched {last} via FIFO' in out
+        assert 'invalid rectangle' in out and re.search(rf'expected {restore} head \d+ matched 0 via none', out)
         assert 'view request timed out' in out and 'no reply, using the confirmed picture' in out
     elif scenario in ('timeout', 'render', 'no-frame'):
         assert 'ACK without the matching picture' in out

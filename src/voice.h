@@ -121,11 +121,13 @@ static volatile int duckLow=90;
 // output (guidance source 21) and the original-car Notice path have the same ownership rules.
 // Publish the opportunity to take the stream and its ownership in one atomic word. Stopping either
 // cancels an unclaimed opportunity or waits for the worker to finish every buffer and Notice call.
+enum : unsigned { NavRetry=30000 };
 static struct NavSplit {
-    enum : unsigned { Mixed, Available, Working, Stopping };
-    unsigned state,turn;
+    enum : unsigned { Mixed, Available, Working, Stopping, Fallback };
+    unsigned state,turn,failedAt;
+    int failedRoute;
     unsigned get() const { return __atomic_load_n(&state,__ATOMIC_ACQUIRE); }
-    bool split() const { return get()!=Mixed; }
+    bool split() const { const unsigned s=get(); return s!=Mixed && s!=Fallback; }
     bool running() const { return get()==Working; }
     void start(unsigned t) {
         turn=t;
@@ -135,14 +137,26 @@ static struct NavSplit {
         return __atomic_compare_exchange_n(&state,&from,to,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     }
     bool claim() { return change(Available,Working); }
-    void complete(bool again) {
-        if(!change(Working,again ? Available : Mixed)) change(Stopping,Mixed);
+    void complete(bool again,int r=-1) {
+        if(!again) {
+            __atomic_store_n(&failedAt,GetTickCount(),__ATOMIC_RELAXED);
+            __atomic_store_n(&failedRoute,r,__ATOMIC_RELAXED);
+        }
+        if(!change(Working,again ? Available : Fallback)) change(Stopping,Mixed);
+    }
+    // Called by the media mixer, while it owns stream 101. Do not change its
+    // consumer in the middle of a prompt or continually retry a refused source.
+    bool retry(unsigned now,bool talking,int r) {
+        if(get()!=Fallback || talking) return false;
+        const int refusedRoute=__atomic_load_n(&failedRoute,__ATOMIC_RELAXED);
+        if((refusedRoute<0 || refusedRoute==r) && now-__atomic_load_n(&failedAt,__ATOMIC_RELAXED)<NavRetry) return false;
+        return change(Fallback,Available);
     }
     void stop() {
         for(;;) {
             const unsigned was=get();
             if(was==Mixed) return;
-            if(was==Available && change(Available,Mixed)) return;
+            if((was==Available || was==Fallback) && change(was,Mixed)) return;
             if(was==Working) change(Working,Stopping);
             else if(was==Stopping) Sleep(3);
         }
@@ -257,6 +271,11 @@ static bool closeOutput(HANDLE out,Header *header,unsigned prepared,bool attempt
     if((e=wClose(out))) return outputError(L"waveOutClose",e);
     return true;
 }
+static void acceptBoundary(Sound &s,const Sound::View &v) {
+    if(__atomic_load_n(&s.accepted,__ATOMIC_ACQUIRE)==v.turn) return;
+    const unsigned out=s.startAt(v,__atomic_load_n(&s.out,__ATOMIC_ACQUIRE));
+    if(s.still(v)) s.accept(v,out);
+}
 static void look() {
     Sound &s=area->sound[0];
     Sound::View v;
@@ -265,8 +284,15 @@ static void look() {
             loudAt=0; loudest=0; scanned=v.first; busy=apartFailed=false; callNew=v.call!=0; lendNew=true;
             __atomic_store_n(&turnSeen,v.turn,__ATOMIC_RELEASE); wanted=true; ihu_log(L"[sound] the phone plays: kind %u, %u Hz, %u channels",v.kind,v.rate,v.channels);
         }
+        acceptBoundary(s,v);
         scan(v);
         if(!__atomic_load_n(&s.on,__ATOMIC_ACQUIRE) && wanted && s.still(v)) { wanted=false; if(v.kind==2) ihu_log(L"[talk] over; the loudest from the phone %u",loudest); ihu_log(L"[sound] the phone stops; gaps %u, cuts %u",__atomic_load_n(&area->gaps,__ATOMIC_RELAXED),area->cuts); }
+    }
+    // In the idle/mixed path we also own directions. Release the old stream's
+    // unread samples even if its full ring is preventing the first new packet.
+    if(!navSplit.split()) {
+        Sound &directions=area->sound[1]; Sound::View next;
+        if(directions.view(next)) acceptBoundary(directions,next);
     }
     scanVoice();
 }
@@ -585,6 +611,7 @@ next:
         // The phone sends all the time. Without this the radio would stay quiet when the receiver has gone.
         if(now-came>silent) { ihu_log(L"[lent] nothing comes from the phone"); wanted=false; break; }
         if(!(*flags&Done)) { Sleep(3); i=(i+Buffers-1)%Buffers; continue; }
+        if(media) navSplit.retry(now,heldNow(),__atomic_load_n(&route,__ATOMIC_ACQUIRE));
         fill(mixed,rate,Both,part);
         for(unsigned n=0;n<part;n++) if(c==2) { samples[i][2*n]=mixed[2*n]; samples[i][2*n+1]=mixed[2*n+1]; } else samples[i][n]=(short)((mixed[2*n]+mixed[2*n+1])/2);
         *flags&=~(DWORD)Done;
@@ -633,7 +660,7 @@ static bool directions() {
 // its own: the source is asked for, awaited for Most ms (an event "source 21, state 0" means ours), and given back
 // afterwards. A refusal or silence keeps the prompt in our mix and saves asking again for RefusedFor ms.
 namespace navsource {
-enum : unsigned { AppGuidance=38, KindGuidance=21, RefusedFor=30000, Most=800 };
+enum : unsigned { AppGuidance=38, KindGuidance=21, RefusedFor=NavRetry, Most=800 };
 typedef void *(*instance_fn)();
 typedef void *(*ctor_int_fn)(void*,int);
 typedef void *(*ctor_ints_fn)(void*,int,int);
@@ -820,7 +847,7 @@ static bool ask() {
     __atomic_store_n(&reply_,0,__ATOMIC_RELEASE);
     const int r=withMute(AppGuidance,1,0,KindGuidance,0);
     ihu_log(L"[nav] asked the car for its source for directions: %d (0 is good)",r);
-    if(r) return false;
+    if(r) { refused(); return false; }
     __atomic_store_n(&held,1,__ATOMIC_RELEASE);
     return true;
 }
@@ -913,7 +940,7 @@ static DWORD navWorker(void*) {
             }
         }
         if(!split) ihu_log(L"[nav] the radio's output for directions is not there; they stay in our sound");
-        navSplit.complete(split);
+        navSplit.complete(split,r);
     }
 }
 static volatile int again;                                // the driver has pressed a button for the phone: ask anew
@@ -996,19 +1023,36 @@ static void converse(unsigned d,bool on,unsigned rate) {
     if(on) { area->micMode=1; order(d,0x6b,2); order(d,0x75,rate>8000); order(d,0x64,0); }
     else { order(d,0x65,0); order(d,0x75,0); order(d,0x6b,0); area->micMode=0; }
 }
-static unsigned heardAt=16000;                            // its rate
-static void put(const short *p,unsigned n) {
-    static unsigned pos; static int before;
-    const unsigned rate=area->micRate; unsigned in=area->micIn;
-    if(rate<8000 || rate>48000) return;
-    const unsigned step=(heardAt<<16)/rate;
-    for(unsigned i=0;i<n;i++) { for(;pos<65536;pos+=step) area->mic[in++%shared::Area::MicSize]=(short)(before+((p[i]-before)*(int)(pos>>8)>>8)); pos-=65536; before=p[i]; }
-    __atomic_store_n(&area->micIn,in,__ATOMIC_RELEASE);
+static unsigned captureRate(unsigned ticket) {
+    const unsigned rate=shared::Microphone::rate(ticket);
+    return shared::Microphone::call(ticket) && (rate==8000 || rate==24000) ? rate : 16000;
 }
-static void silence(unsigned ms) {
+static void put(unsigned ticket,const short *p,unsigned n,unsigned inputRate) {
+    static unsigned previousTicket,previousRate,pos;
+    static int before;
+    auto &ring=area->mic;
+    if(!ring.active(ticket)) return;
+    if(previousTicket!=ticket || previousRate!=inputRate) {
+        previousTicket=ticket; previousRate=inputRate; pos=0; before=0;
+    }
+    unsigned in=0,room=ring.writable(ticket,in);
+    const unsigned rate=shared::Microphone::rate(ticket),step=(inputRate<<16)/rate;
+    for(unsigned i=0;i<n;i++) {
+        for(;pos<65536;pos+=step) if(room) {
+            ring.data[in++%shared::Microphone::Size]=(short)(before+((p[i]-before)*(int)(pos>>8)>>8));
+            --room;
+        }
+        pos-=65536; before=p[i];
+    }
+    // A new request can arrive while the driver buffer is being copied. Its
+    // capture starts at a separate boundary and never sees these samples.
+    ring.commit(ticket,in);
+}
+static void silence(unsigned ticket,unsigned ms) {
     static const short none[320]={};
     if(ms>200) ms=200;
-    for(unsigned n=ms*heardAt/1000;n;) { const unsigned k=n<320 ? n : 320; put(none,k); n-=k; }
+    const unsigned rate=captureRate(ticket);
+    for(unsigned n=ms*rate/1000;n;) { const unsigned k=n<320 ? n : 320; put(ticket,none,k,rate); n-=k; }
 }
 // The car's microphone is quiet: a voice reaches 700 to 1200 of 32767, and an assistant takes that
 // for silence. Raised up to ten times. While the phone speaks it is lowered instead: nothing here
@@ -1033,48 +1077,73 @@ static struct {
 // asked for (0.5.0). So a dead one is asked for, first as the second, then as the first.
 enum { Unasked, Second, First, Again };
 static volatile int how;
-static bool hear() {
+static bool micBlocked;                                  // only restart of this process can free a failed driver buffer
+static bool inputError(const wchar_t *operation,int code) {
+    micBlocked=true;
+    ihu_log(L"[mic] %s: %d, capture disabled until the app restarts",operation,code);
+    return false;
+}
+static bool closeInput(HANDLE in,Header *header,unsigned prepared,bool queued) {
+    int e;
+    if(queued && (e=mic.reset(in))) return inputError(L"waveInReset",e);
+    for(unsigned i=0;i<prepared;i++)
+        if((e=mic.unprepare(in,&header[i],sizeof(Header)))) return inputError(L"waveInUnprepareHeader",e);
+    if((e=mic.close(in))) return inputError(L"waveInClose",e);
+    return true;
+}
+static bool hear(unsigned ticket) {
     alignas(64) static short samples[MicBuffers][MicSamples]; static Header header[MicBuffers];
-    const bool call=area->sound[0].call!=0; const unsigned turn=turnSeen,want24=area->micRate;
-    heardAt=call && (want24==8000 || want24==24000) ? want24 : 16000;
+    if(micBlocked || !area->mic.active(ticket)) return false;
+    const bool call=shared::Microphone::call(ticket);
+    const unsigned heardAt=captureRate(ticket);
     const Format f={1,1,heardAt,heardAt*2,2,16,0}; const unsigned size=heardAt/50;
     // In a call the radio is asked first (lent.h); until then the phone gets silence.
-    while(call && !letGo() && area->micRate && turnSeen==turn) { Sleep(20); silence(20); }
-    for(unsigned n=0;call && n<50 && lent::have!=lent::Phone && !(lent::looked && !lent::usable) && area->micRate && turnSeen==turn;n++) { Sleep(20); silence(20); }
-    const Member want=how==First ? askMic : how!=Unasked ? askMicInfo : 0,give=how==First ? giveMic : how!=Unasked ? giveMicInfo : 0;
-    if(want) { volatile int &mine=how==First ? micOurs : micInfoOurs; const int r=want(resources)&255; const bool got=wait(mine,300); ihu_log(L"[mic] nothing is heard; asked for the %s: %d, it is %s",how==First ? L"first" : L"second",r,got ? L"ours" : L"not ours"); }
+    while(call && !letGo() && area->mic.active(ticket)) { Sleep(20); silence(ticket,20); }
+    for(unsigned n=0;call && n<50 && lent::have!=lent::Phone && !(lent::looked && !lent::usable) && area->mic.active(ticket);n++) { Sleep(20); silence(ticket,20); }
+    if(!area->mic.active(ticket)) return true;
+    const int way=how;
+    const Member want=way==First ? askMic : way!=Unasked ? askMicInfo : 0,give=way==First ? giveMic : way!=Unasked ? giveMicInfo : 0;
+    if(want) { volatile int &mine=way==First ? micOurs : micInfoOurs; const int r=want(resources)&255; const bool got=wait(mine,300); ihu_log(L"[mic] nothing is heard; asked for the %s: %d, it is %s",way==First ? L"first" : L"second",r,got ? L"ours" : L"not ours"); }
+    auto release=[&] { if(want && give) { give(resources); if(way==First) micOurs=0; else micInfoOurs=0; } };
+    if(!area->mic.active(ticket)) { release(); return true; }
     const unsigned d=device(0);
     if(call) converse(d,true,heardAt);
     HANDLE in=0; int e=mic.open(&in,d,&f,0,0,0);
-    if(e) e=mic.open(&in,~0u,&f,0,0,0);
+    if(e && area->mic.active(ticket)) e=mic.open(&in,~0u,&f,0,0,0);
     ihu_log(L"[mic] opened: %d (0 is good)",e);
-    if(e) { converse(d,false,0); if(want && give) give(resources); return false; }
+    if(e) { converse(d,false,0); release(); return false; }
     const unsigned began=GetTickCount(); bool dead=false;
     unsigned sent=0,last=GetTickCount(); int peak=0,out=0; bool good=true;
     top=1000; gain=2560;
-    unsigned prepared=0;
-    for(unsigned i=0;i<MicBuffers;i++) { header[i]=Header{}; header[i].data=(char*)samples[i]; header[i].length=size*2; if(mic.prepare(in,&header[i],sizeof(Header))) break; mic.add(in,&header[i],sizeof(Header)); ++prepared; }
-    if(prepared<MicBuffers) { mic.reset(in); for(unsigned i=0;i<prepared;i++) mic.unprepare(in,&header[i],sizeof(Header)); mic.close(in); converse(d,false,0); if(want && give) { give(resources); if(how==First) micOurs=0; else micInfoOurs=0; } return false; }
-    mic.start(in);
-    for(unsigned i=0;area->micRate;) {
-        if(!(*(volatile DWORD*)&header[i].flags&Done)) { if(GetTickCount()-last>3000) { ihu_log(L"[mic] nothing comes"); good=false; break; } Sleep(4); continue; }
+    unsigned prepared=0; bool queued=false;
+    for(unsigned i=0;i<MicBuffers && area->mic.active(ticket);i++) {
+        header[i]=Header{}; header[i].data=(char*)samples[i]; header[i].length=size*2;
+        if((e=mic.prepare(in,&header[i],sizeof(Header)))) { ihu_log(L"[mic] prepare: %d",e); good=false; break; }
+        ++prepared; queued=true;                         // even a failed add may have left a driver reference
+        if((e=mic.add(in,&header[i],sizeof(Header)))) { ihu_log(L"[mic] add: %d",e); good=false; break; }
+    }
+    if(good && prepared==MicBuffers && area->mic.active(ticket) && (e=mic.start(in))) { ihu_log(L"[mic] start: %d",e); good=false; }
+    for(unsigned i=0;good && prepared==MicBuffers && area->mic.active(ticket);) {
+        if(!(__atomic_load_n(&header[i].flags,__ATOMIC_ACQUIRE)&Done)) { if(GetTickCount()-last>3000) { ihu_log(L"[mic] nothing comes"); good=false; break; } Sleep(4); continue; }
+        if(!area->mic.active(ticket)) break;
         last=GetTickCount();
         unsigned n=header[i].recorded/2; if(n>size) n=size;
         for(unsigned k=0;k<n;k+=7) { const int v=samples[i][k]<0 ? -samples[i][k] : samples[i][k]; if(v>peak) peak=v; }
-        if(area->sound[0].call && how<Again && peak<60 && GetTickCount()-began>1500) { dead=true; break; }
+        if(call && way<Again && peak<60 && GetTickCount()-began>1500) { dead=true; break; }
         raise(samples[i],n);
         for(unsigned k=0;k<n;k+=7) { const int v=samples[i][k]<0 ? -samples[i][k] : samples[i][k]; if(v>out) out=v; }
-        put(samples[i],n); sent+=n;
-        *(volatile DWORD*)&header[i].flags&=~(DWORD)Done; header[i].recorded=0;
+        put(ticket,samples[i],n,heardAt); sent+=n;
+        if(!area->mic.active(ticket)) break;
+        __atomic_fetch_and(&header[i].flags,~(DWORD)Done,__ATOMIC_ACQ_REL); header[i].recorded=0;
         if(mic.add(in,&header[i],sizeof(Header))) { good=false; break; }
         i=(i+1)%MicBuffers;
     }
-    mic.reset(in); for(unsigned i=0;i<prepared;i++) mic.unprepare(in,&header[i],sizeof(Header)); mic.close(in);
+    const bool closed=closeInput(in,header,prepared,queued);
     converse(d,false,0);
     ihu_log(L"[mic] closed after %u samples, the loudest %d, raised %d%s",sent,peak,out,dead ? L", dead" : L"");
-    if(want && give) { give(resources); if(how==First) micOurs=0; else micInfoOurs=0; }
-    if(dead) { how=how+1; mute(media,0); }
-    return good;
+    release();
+    if(closed && dead && area->mic.active(ticket)) { how=way+1; if(mute) mute(media,0); }
+    return good && closed;
 }
 static DWORD listen(void*) {
     while(!core) Sleep(200);
@@ -1082,17 +1151,18 @@ static DWORD listen(void*) {
     *(void**)&message=(void*)GetProcAddressW(core,L"waveInMessage");
     if(!message) ihu_log(L"[mic] the driver cannot be told of a call");
     bool left=area->micMode!=0;                           // the radio ended this program in the middle of a call
-    unsigned fed=GetTickCount(),bad=0;
+    unsigned fed=GetTickCount(),bad=0,heardTicket=0;
     for(;;) {
         Sleep(20);
         if(left && resources) { left=false; converse(device(0),false,0); }
-        const unsigned t=GetTickCount(),turn=__atomic_load_n(&turnSeen,__ATOMIC_ACQUIRE);
-        if(!area->micRate) { fed=t; continue; }
+        const unsigned t=GetTickCount(),turn=__atomic_load_n(&turnSeen,__ATOMIC_ACQUIRE),ticket=area->mic.ticket();
+        if(!shared::Microphone::rate(ticket)) { fed=t; continue; }
+        if(heardTicket!=ticket) { heardTicket=ticket; how=Unasked; fed=t; }
         // The phone wants something without a break: silence when the microphone is closed.
-        silence(t-fed); fed=t;
-        if(!can || !area->soundReady || turn!=area->sound[0].turn || turn==bad) continue;
-        static unsigned heardTurn; if(heardTurn!=turn) { heardTurn=turn; how=Unasked; }
-        if(!hear()) bad=turn;
+        silence(ticket,t-fed); fed=t;
+        if(!can || micBlocked || !__atomic_load_n(&area->soundReady,__ATOMIC_ACQUIRE) ||
+           turn!=__atomic_load_n(&area->sound[0].turn,__ATOMIC_ACQUIRE) || ticket==bad) continue;
+        if(!hear(ticket)) bad=ticket;
         fed=GetTickCount();
     }
 }

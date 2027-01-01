@@ -94,6 +94,17 @@ static unsigned w_count() { return 4; } static int w_about(unsigned i,void *to,u
 static void *ipi(const std::wstring &s) { if(s.find(L"JEGGGF")!=s.npos) return (void*)i_statusTo; const std::pair<const wchar_t*,void*> f[]={{L"GetSoundOutStatusWithMute",(void*)i_guide},{L"GetSoundOutStatus",(void*)i_status},{L"GetInstance@IPI",(void*)i_me},{L"??_FIPI",(void*)i_make},{L"??0NProc",(void*)i_queue},{L"?Create@NProc",(void*)i_create},{L"?ReceiveMsg",(void*)i_receive}}; for(auto &x:f) if(s.find(x.first)!=s.npos) return x.second; return 0; }
 void *GetProcAddressW(HANDLE,const wchar_t *n) { const std::wstring s=n; if(s==L"waveOutGetNumDevs") return (void*)w_count; if(s==L"waveInMessage") return (void*)r_message; if(s==L"waveOutGetDevCaps") return (void*)w_about; if(s==L"waveOutReset") return (void*)p_reset; if(s.find(L"IPI")!=s.npos || s.find(L"NProc")!=s.npos) return radio ? ipi(s) : 0; const std::pair<const wchar_t*,void*> f[]={{L"GetInstance",(void*)it},{L"SetOnEvent",(void*)o_listen},{L"RequestAudioOutputE",(void*)o_ask},{L"ReleaseAudioOutputE",(void*)o_release},{L"ReportStopped",(void*)o_stop},{L"RequestAudioOutputI",(void*)o_info},{L"ReleaseAudioOutputI",(void*)o_give},{L"RequestAudioInputI",(void*)o_mic2},{L"ReleaseAudioInputI",(void*)o_micgive2},{L"RequestAudioInputE",(void*)o_mic},{L"ReleaseAudioInputE",(void*)o_micgive},{L"GetWaveDeviceId",(void*)o_dev},{L"RequestSetMute",(void*)o_mute},{L"RequestStartNoise",(void*)o_stop},{L"GetAudioPriority",(void*)o_prio},{L"waveOutOpen",(void*)p_open},{L"waveOutWrite",(void*)p_write},{L"waveInOpen",(void*)r_open},{L"waveInAddBuffer",(void*)r_add},{L"waveInReset",(void*)r_reset},{L"waveInStart",(void*)p_ok1},{L"Reset",(void*)p_ok1},{L"Close",(void*)p_ok1},{L"repare",(void*)p_ok}}; for(auto &x:f) if(s.find(x.first)!=s.npos) return x.second; return 0; }
 static void open(int i,unsigned kind,unsigned rate,unsigned channels,unsigned call=0) { area->sound[i].start(rate,channels,kind,call); }
+static std::vector<short> micReceived;
+static unsigned micReceivedTicket;
+static void receiveMic() {
+    auto &mic=area->mic;
+    const unsigned ticket=mic.ticket();
+    if(!shared::Microphone::rate(ticket)) return;
+    if(ticket!=micReceivedTicket) { micReceived.clear(); micReceivedTicket=ticket; }
+    unsigned at=0,n=mic.readable(ticket,at);
+    for(unsigned i=0;i<n;i++) micReceived.push_back(mic.data[(at+i)%shared::Microphone::Size]);
+    if(n) mic.consume(at+n);
+}
 static void feed(int i,unsigned ms,double hz,int loud) {
     Sound &s=area->sound[i];
     const unsigned rate=s.rate,channels=s.channels,part=rate/100;
@@ -109,6 +120,7 @@ static void feed(int i,unsigned ms,double hz,int loud) {
             __atomic_store_n(&s.in,in,__ATOMIC_RELEASE);
         }
         Sleep(10);
+        if(i==0) receiveMic();
     }
 }
 static std::vector<short> since(size_t from) { std::lock_guard<std::mutex> l(hm); return std::vector<short>(heard.begin()+from,heard.end()); } static size_t mark() { std::lock_guard<std::mutex> l(hm); return heard.size(); }
@@ -234,6 +246,13 @@ static void handoffTest() {
     assert(!navSplit.split());
     fill(samples,48000,Both);
     assert(s.out==1200+Frames);
+    const unsigned failed=navSplit.failedAt;
+    assert(!navSplit.retry(failed+NavRetry-1,false,RouteMedia));
+    assert(!navSplit.retry(failed+NavRetry,true,RouteMedia));
+    assert(navSplit.retry(failed+NavRetry,false,RouteMedia) && navSplit.claim());
+    navSplit.complete(false,RouteMedia);
+    assert(navSplit.retry(GetTickCount(),false,RouteNav) && navSplit.claim());
+    navSplit.complete(true); navSplit.stop();
     delete area; area=nullptr;
     puts("navigation handoff: OK");
 }
@@ -273,8 +292,106 @@ static void formatTest() {
     assert(!voiceNow());
     keepDirections();
     assert(s.out==s.first && s.accepted==s.turn);
+    ++s.format;                          // receiver killed while changing the format
+    s.stop(); Sound::View view;
+    assert(s.view(view) && !s.on && !view.channels);
+    ++s.format;
+    s.start(44100,2,3,0);
+    assert(s.view(view) && view.rate==44100 && view.channels==2 && !(s.format&1));
+    // The producer cannot deliver the new stream if its predecessor's entire
+    // ring is still occupied; an idle consumer must acknowledge its boundary.
+    s.in=s.out+Sound::Size; s.start(44100,2,3,0);
+    look(); assert(s.out==s.first && s.accepted==s.turn);
     delete area; area=nullptr;
     puts("audio stream format and boundary: OK");
+}
+// The waveIn driver can retain an old header even after a failed reset or
+// close. The new microphone stream must never reuse it or send its samples.
+static std::string captureCalls;
+static Header *captured[MicBuffers];
+static unsigned capturePrepared,captureAdded,captureUnprepared;
+static int failPrepare,failAdd,failStart,failReset,failUnprepare,failClose;
+static bool replaceCapture;
+static unsigned nextTicket;
+static int captureOpen(HANDLE *h,unsigned,const Format*,DWORD,DWORD,DWORD) { captureCalls+='O'; *h=(HANDLE)4; return 0; }
+static int capturePrepare(HANDLE,Header *h,unsigned) {
+    captureCalls+='P';
+    if(failPrepare && capturePrepared+1==(unsigned)failPrepare) return 1;
+    captured[capturePrepared++]=h; return 0;
+}
+static int captureAdd(HANDLE,Header*,unsigned) { captureCalls+='A'; return ++captureAdded==(unsigned)failAdd ? 1 : 0; }
+static int captureStart(HANDLE) {
+    captureCalls+='S';
+    if(failStart) return 1;
+    for(unsigned i=0;i<capturePrepared;i++) {
+        auto h=captured[i]; std::fill((short*)h->data,(short*)h->data+h->length/2,(short)1234);
+        h->recorded=h->length; h->flags|=Done;
+    }
+    // The phone has switched streams, but the driver just filled the old buffers.
+    nextTicket=replaceCapture ? area->mic.configure(16000) : area->mic.configure();
+    return 0;
+}
+static int captureReset(HANDLE) { captureCalls+='R'; return failReset; }
+static int captureUnprepare(HANDLE,Header*,unsigned) { captureCalls+='U'; return ++captureUnprepared==(unsigned)failUnprepare ? 33 : 0; }
+static int captureClose(HANDLE) { captureCalls+='C'; return failClose; }
+static void microphoneTest() {
+    area=new shared::Area();
+    deviceId=o_dev; message=nullptr; lent::have=lent::Phone; how=Unasked;
+    mic={captureOpen,capturePrepare,captureUnprepare,captureAdd,captureStart,captureReset,captureClose};
+    auto reset=[&] {
+        captureCalls.clear(); capturePrepared=captureAdded=captureUnprepared=0;
+        failPrepare=failAdd=failStart=failReset=failUnprepare=failClose=0;
+        micBlocked=false; replaceCapture=false;
+        return area->mic.configure(24000,true);
+    };
+    unsigned ticket=reset(); replaceCapture=true;
+    // Seed a nonzero resampler history as well as a retained old driver buffer.
+    short old[480]; std::fill(old,old+480,(short)1700);
+    put(ticket,old,480,24000);
+    assert(hear(ticket) && nextTicket!=ticket);
+    unsigned at=0;
+    assert(!area->mic.readable(nextTicket,at));
+    const short zeros[320]={};
+    put(ticket,old,480,24000);                    // delayed callback from the former stream
+    put(nextTicket,zeros,320,16000);
+    assert(area->mic.readable(nextTicket,at)==320);
+    for(unsigned i=0;i<320;i++) assert(area->mic.data[(at+i)%shared::Microphone::Size]==0);
+    area->mic.consume(at+320);
+    // A publication racing with a new request cannot make the old write visible.
+    ticket=area->mic.configure(16000);
+    assert(area->mic.writable(ticket,at)>=1); area->mic.data[at%shared::Microphone::Size]=1234;
+    const unsigned sameRate=area->mic.configure(16000);
+    area->mic.commit(ticket,at+1);
+    put(sameRate,zeros,320,16000);
+    assert(area->mic.readable(sameRate,at)==320 && area->mic.data[at%shared::Microphone::Size]==0);
+    // Bound the PCM ring during half a second of a receiver stall, including
+    // counter wrap. The oldest unconsumed data must still be intact.
+    ticket=area->mic.configure(44100);
+    area->mic.in=area->mic.out=~0u-1000;
+    const unsigned first=area->mic.in;
+    for(unsigned i=0;i<25;i++) put(ticket,zeros,320,16000);
+    assert(area->mic.readable(ticket,at)==shared::Microphone::Size && at==first);
+    assert(area->mic.in-first==shared::Microphone::Size);
+    area->mic.consume(at+shared::Microphone::Size);
+    put(ticket,zeros,320,16000);
+    assert(area->mic.readable(ticket,at)>0);
+    auto failed=[&](int pf,int af,int sf,int rf,int uf,int cf,const char *expected,bool blocked) {
+        const unsigned t=reset(); failPrepare=pf; failAdd=af; failStart=sf; failReset=rf; failUnprepare=uf; failClose=cf;
+        assert(!hear(t) && captureCalls==expected && micBlocked==blocked);
+        if(blocked) {
+            const std::string before=captureCalls;
+            assert(!hear(area->mic.configure(16000)) && captureCalls==before);
+        }
+    };
+    failed(1,0,0,0,0,0,"OPC",false);
+    failed(3,0,0,0,0,0,"OPAPAPRUUC",false);
+    failed(0,2,0,0,0,0,"OPAPARUUC",false);
+    failed(0,0,1,0,0,0,"OPAPAPAPAPAPASRUUUUUUC",false);
+    failed(0,0,0,5,0,0,"OPAPAPAPAPAPASR",true);
+    failed(0,0,0,0,2,0,"OPAPAPAPAPAPASRUU",true);
+    failed(0,0,0,0,0,5,"OPAPAPAPAPAPASRUUUUUUC",true);
+    delete area; area=nullptr;
+    puts("microphone generation, bounded ring and driver cleanup: OK");
 }
 static void lentTest(); static void mediaTest(); static void noticeTest(); static void navTest();
 int main(int n,char **v_) {
@@ -283,6 +400,7 @@ int main(int n,char **v_) {
     if(n>1 && !strcmp(v_[1],"parallel-mix")) { parallelMixTest(); return 0; }
     if(n>1 && !strcmp(v_[1],"handoff")) { handoffTest(); return 0; }
     if(n>1 && !strcmp(v_[1],"format")) { formatTest(); return 0; }
+    if(n>1 && !strcmp(v_[1],"microphone")) { microphoneTest(); return 0; }
     area=new shared::Area(); std::thread(player).detach(); std::thread(recorder).detach(); begin(); while(!area->soundReady) Sleep(10);
     if(n>1 && !strcmp(v_[1],"media")) mediaTest();
     if(n>1 && !strcmp(v_[1],"notice")) noticeTest();
@@ -310,27 +428,27 @@ int main(int n,char **v_) {
     // Refused although the phone plays: the third way gets it. And a button asks anew after the radio had it.
     grant=false; tell(6,0); Sleep(200); area->sound[0].on=0; Sleep(100); stuck=true; const int refused=asks; open(0,1,44100,2); feed(0,6500,400,8000); assert(ours && !stuck && asks>=refused+3 && said.find(L"given back first: 1, it is ours")!=said.npos);
     grant=false; tell(6,0); Sleep(200); const int rest=asks; feed(0,300,400,8000); assert(asks==rest && !ours); grant=true; again=1; feed(0,400,400,8000); assert(ours); area->sound[0].on=0; Sleep(150);
-    auto level=[&](unsigned k) { double s=0,c=0; for(unsigned i=0;i<k;i++) { const double x=area->mic[(area->micIn-k+i)%shared::Area::MicSize]; s+=x*sin(2*M_PI*400*i/24000); c+=x*cos(2*M_PI*400*i/24000); } return 2*sqrt(s*s+c*c)/k; };
+    auto level=[&](unsigned k) { assert(micReceived.size()>=k); double s=0,c=0; for(unsigned i=0;i<k;i++) { const double x=micReceived[micReceived.size()-k+i]; s+=x*sin(2*M_PI*400*i/24000); c+=x*cos(2*M_PI*400*i/24000); } return 2*sqrt(s*s+c*c)/k; };
     // A conversation: the car is never asked for its microphone, a quiet voice is raised, and lowered while the phone speaks.
     auto talk=[&](int call,int loud) {
-        micLoud=loud; open(0,2,24000,1,call); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE);
-        const unsigned from=area->micIn; feed(0,1500,500,20); const unsigned got=area->micIn-from; const double ear=level(4800);
+        micLoud=loud; open(0,2,24000,1,call); area->mic.configure(24000,call);
+        feed(0,1500,500,20); const unsigned got=(unsigned)micReceived.size(); const double ear=level(4800);
         a=mark(); feed(0,900,500,8000); const double quiet=level(4800); auto w=since(a); w.erase(w.begin(),w.begin()+w.size()/2);
         feed(0,1200,500,20); const double again=level(4800);
         wprintf(L"call %d, voice %d: microphone %u samples, %.0f, %.0f while the phone speaks, then %.0f; the answer %.0f\n",call,loud,got,ear,quiet,again,power(w,500,0));
         assert(got>28000 && got<40000 && ear>5500 && ear<11500 && quiet<loud*.6 && again>5500 && power(w,500,0)>6000);
-        area->micRate=0; area->sound[0].on=0; area->sound[0].call=0; Sleep(300); assert(!micAsks && !mic2Asks && !infoOurs);
+        area->mic.configure(); area->sound[0].on=0; area->sound[0].call=0; Sleep(300); assert(!micAsks && !mic2Asks && !infoOurs);
     };
     const int outs=opens[4]; int info=infoAsks; talk(0,800); assert(opens[4]==outs && infoAsks==info); talk(0,8000);
     // A call, and the car is free: the main output. The car in a call of its own: another output each time.
     assert(orders.empty()); talk(1,1200); assert(orders=="6b:2 75:1 64:0 65:0 75:0 6b:0 " && !area->micMode); assert(infoAsks==info+1 && opens[4]==outs && !area->calls);
     grantInfo=false; const int third=opens[3],first=opens[1]; talk(1,1200); assert(opens[3]==third+1 && area->calls==1); talk(1,1200); assert(opens[1]==first+1 && area->calls==2);
     // The microphone is dead in a call until the second one is asked for; the assistant never asks.
-    grantInfo=true; mic2Asks=0; micAsks=0; wake=true; micLoud=5; open(0,2,24000,1,1); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); feed(0,3200,500,20); assert(mic2Asks==1 && !micAsks && level(4800)>5500);
-    area->micRate=0; area->sound[0].on=0; area->sound[0].call=0; Sleep(300); assert(!micInfoOurs); wake=false; micLoud=5; open(0,2,24000,1); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); feed(0,2500,500,20); assert(mic2Asks==1 && !micAsks); area->micRate=0; area->sound[0].on=0; Sleep(200);
+    grantInfo=true; mic2Asks=0; micAsks=0; wake=true; micLoud=5; open(0,2,24000,1,1); area->mic.configure(24000,true); feed(0,3200,500,20); assert(mic2Asks==1 && !micAsks && level(4800)>5500);
+    area->mic.configure(); area->sound[0].on=0; area->sound[0].call=0; Sleep(300); assert(!micInfoOurs); wake=false; micLoud=5; open(0,2,24000,1); area->mic.configure(24000); feed(0,2500,500,20); assert(mic2Asks==1 && !micAsks); area->mic.configure(); area->sound[0].on=0; Sleep(200);
     // And music again on the main one
     open(0,1,44100,2); feed(0,900,400,10000); a=mark(); feed(0,500,400,10000); v=since(a); assert(power(v,400,0)>7000 && !area->sound[0].call);
-    area->micRate=0; Sleep(150); fwprintf(stdout,L"OK\n"); fflush(stdout); _Exit(0);
+    area->mic.configure(); Sleep(150); fwprintf(stdout,L"OK\n"); fflush(stdout); _Exit(0);
 }
 // The second half, a run of its own (voice lent): the car's sound comes back, and the radio's own way.
 static void lentTest() {
@@ -343,7 +461,7 @@ static void lentTest() {
     // RG Output takes the assistant's 24 kHz mono directly, so it opens once (not once for a refused 48 kHz try).
     open(0,2,24000,1); feed(0,900,500,8000); a=mark(); feed(0,500,500,8000); v=since(a); wprintf(L"assistant over the radio %.0f, %d, asked %d\n",power(v,500,0),named_[1].load(),asks-asked); assert(said_()=="1:12 " && power(v,500,0)>6000 && named_[1]>0 && asks==asked && !ours); end(); assert(said_()=="1:12 0:12 " && area->taken==took);
     // A call takes this way always, on the output for voices, and our music comes back to the main one.
-    grant=true; open(0,1,44100,2); feed(0,500,400,8000); assert(ours); area->sound[0].on=0; Sleep(150); const int infos=infoAsks; open(0,2,24000,1,1); orders.clear(); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); feed(0,900,500,8000); a=mark(); feed(0,500,500,8000); v=since(a); assert(orders=="6b:2 75:1 64:0 " && lent::have==lent::Phone && area->micMode); area->micRate=0; Sleep(100); assert(orders=="6b:2 75:1 64:0 65:0 75:0 6b:0 ");
+    grant=true; open(0,1,44100,2); feed(0,500,400,8000); assert(ours); area->sound[0].on=0; Sleep(150); const int infos=infoAsks; open(0,2,24000,1,1); orders.clear(); area->mic.configure(24000,true); feed(0,900,500,8000); a=mark(); feed(0,500,500,8000); v=since(a); assert(orders=="6b:2 75:1 64:0 " && lent::have==lent::Phone && area->micMode); area->mic.configure(); Sleep(100); assert(orders=="6b:2 75:1 64:0 65:0 75:0 6b:0 ");
     // The fake output now honors sample rates, so the call's 500 Hz tone stays 500 Hz instead of being read at 48 kHz.
     wprintf(L"call %.0f, %d\n",power(v,500,0),named_[2].load()); assert(said_()=="1:12 0:12 1:11 " && power(v,500,0)>6000 && named_[2]==1 && infoAsks==infos); end(); assert(said_()=="1:12 0:12 1:11 0:11 ");
     open(0,1,44100,2); feed(0,900,400,10000); a=mark(); feed(0,500,400,10000); v=since(a); assert(power(v,400,0)>7000); area->sound[0].on=0; Sleep(150);
@@ -369,7 +487,7 @@ static void lentTest() {
     { silent=20000; auto clear_=[&] { std::lock_guard<std::mutex> l(::m); lentTo.clear(); }; auto call_=[&] { open(0,2,24000,1,1); };
       Sleep(300); clear_(); area->letting=GetTickCount()|1; call_(); feed(0,800,500,8000); assert(said_().find("1:11")==std::string::npos); area->letting=0; feed(0,500,500,8000); assert(said_().find("1:11 ")!=std::string::npos); end();
       clear_(); area->letting=GetTickCount()|1; call_(); feed(0,2000,500,8000); assert(said_().find("1:11")==std::string::npos); feed(0,1200,500,8000); assert(said_().find("1:11 ")!=std::string::npos); end(); area->letting=0; }
-    area->micRate=0; Sleep(150); fwprintf(stdout,L"OK\n"); fflush(stdout); _Exit(0);
+    area->mic.configure(); Sleep(150); fwprintf(stdout,L"OK\n"); fflush(stdout); _Exit(0);
 }
 // The third part, a run of its own (voice media): music on the output for media.
 static void mediaTest() {
@@ -503,6 +621,22 @@ static void navTest() {
     { std::lock_guard<std::mutex> l(::m); said.clear(); }
     prompt(L"refused by event");
     assert(said.find(L"[nav] the car: source 21 is refused (1)")!=said.npos && said.find(L"this prompt stays in our sound")!=said.npos && said.find(L"is ours after")==said.npos);
+    // Keep exactly the same music stream. Simulate the end of the cooldown
+    // without jumping the playback clock or restarting the media output.
+    const unsigned musicTurn=area->sound[0].turn,mediaOpens=named_[0],guidanceWrites=outputWrites[1];
+    { std::thread q([]{ feed(1,700,1000,20); }); feed(0,700,400,10000); q.join(); }
+    assert(navSplit.get()==NavSplit::Fallback);
+    guideReply=1;
+    __atomic_store_n(&navsource::refused_at,GetTickCount()-navsource::RefusedFor-1,__ATOMIC_RELEASE);
+    __atomic_store_n(&navSplit.failedAt,GetTickCount()-NavRetry-1,__ATOMIC_RELEASE);
+    { std::lock_guard<std::mutex> l(::m); navTo.clear(); }
+    { std::thread q([]{ feed(1,400,1000,20); }); feed(0,400,400,10000); q.join(); }
+    assert(navSplit.split());
+    { std::thread q([]{ feed(1,1200,1000,9000); }); feed(0,1200,400,10000); q.join(); }
+    { std::thread q([]{ feed(1,800,1000,20); }); feed(0,800,400,10000); q.join(); }
+    auto released=[&] { std::lock_guard<std::mutex> l(::m); return navTo=="1:15 0:15 "; };
+    for(unsigned i=0;i<150 && !released();i++) feed(0,20,400,10000);  // the asynchronous driver can still be draining
+    assert(area->sound[0].turn==musicTurn && named_[0]==mediaOpens && outputWrites[1]>guidanceWrites && released());
     // Permitted event: the prompt is played on RG Output, not in our mix.
     navsource::testReset(); guideReply=1;
     { std::lock_guard<std::mutex> l(::m); said.clear(); }

@@ -1,4 +1,4 @@
-// CarPlayLabReceiver.exe. No Qt. An own CarPlay receiver next to the radio's: the
+// SensusBridgeReceiver.exe. No Qt. An own CarPlay receiver next to the radio's: the
 // session with the phone, the map on the driver display, and a report of how far it came. Changes
 // no files or settings of the radio; its rules in the firewall end with it.
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI), GPL-3.0-or-later.
@@ -195,7 +195,7 @@ static int work(bool byRadio) {
             if(session::carWanted) { session::carWanted=0; __atomic_store_n(&shared::area->wentHome,shared::area->wentHome+1,__ATOMIC_RELEASE); ihu_log(L"[control] the car's icon was touched: back to the app's page"); }
             shared::area->source=quiet::source;
             // Stop keeping the last map alive after its decoder has given up.
-            if(session::screen[1].line!=sock::None && session::screen[1].count && !hw::ended.get()) dim::lastAt.put(session::heard);
+            if(session::screen[1].ready && !hw::ended.get()) dim::lastAt.put(session::heard);
             status.step=status.now ? StepLive : status.joined ? StepJoined : status.phone ? StepPhone : StepWait;
             status.ms=t-begun;
             status.decoded=hw::motion.decoded.get(); status.decoder=hw::ended.get(); status.drawn=dim::drawn; status.display=dim::code;

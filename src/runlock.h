@@ -22,10 +22,11 @@ struct Guard {
         }
         return 0;
     }
-    Result open(const wchar_t *own,const wchar_t *legacy,unsigned attempts=1) {
+    Result open(const wchar_t *own,const wchar_t *legacy=nullptr,unsigned attempts=1) {
         bool busy=false;
         local=take(own,attempts,busy);
         if(!local) return busy ? LocalBusy : Failed;
+        if(!legacy) return Ready;
         common=take(legacy,attempts,busy);
         // Keep the local mutex until the caller has published any failure, so
         // another instance of this fork cannot have its status overwritten.

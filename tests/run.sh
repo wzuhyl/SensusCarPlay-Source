@@ -24,8 +24,14 @@ run voice-cleanup "$T/voice" cleanup
 run voice-parallel-mix "$T/voice" parallel-mix
 run voice-handoff "$T/voice" handoff
 run voice-format "$T/voice" format
+run voice-microphone "$T/voice" microphone
+run decoder-map-frame "$T/decoder" map-frame
 run session-layout-failure "$T/host" --layout-failure
 run session-video-recovery "$T/host" --video-recovery
+run session-review-streams "$T/host" --review-streams
+run session-review-replies "$T/host" --review-replies
+mkdir -p "$T/review-settings"
+run session-review-resolution "$T/host" --review-resolution "$T/review-settings"
 for way in programs service send-timeout identity; do run receiver-$way "$T/receiver" $way; done
 run preview "$P" preview.py --test
 run qml51 "$P" tests/qml51.py

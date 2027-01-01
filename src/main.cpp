@@ -7,6 +7,8 @@
  * the drawing. */
 #include "qt51.h"
 #include "appid.h"
+#include "runlock.h"
+#include "reconnect.h"
 enum { SCREEN_W = 768, SCREEN_H = 1024 };
 
 void operator delete(void *) noexcept {}                 /* Qt objects here live as long as the process */
@@ -348,7 +350,7 @@ public:
   unsigned fullSeen=0; bool phone=false;
   int appHome=0; unsigned homeSeen=0;                    // the driver touched the car's icon on the phone: show the app's page over CarPlay
   bool settingsOpen=false;                               // QML settings page is open (probe 30/31)
-  DWORD pendingConnectAt=0; bool pendingAir=false;       // a connect request waits until the old receiver has ended
+  PendingConnect pendingConnect{};                      // a connect request waits until the old receiver has ended
   // "Start with the car". The radio opens an app that was in the fourth tile by itself, and it listens then, too. A receiver
   // that works already is seen within a second.
   DWORD autoAt=0;
@@ -446,17 +448,37 @@ public:
     set("audioDuck",d);
   }
   void startReceiver(bool air) {
-    leftAlone=false;
-    set("wiped",0); blue=0; set("blue",0); wiredAfterBlue=false;
     wchar_t path[320];
-    if(!shared::area) { state(4); return; }
-    if((hw::ended.get() && hw::ended.get()!=(0x10000|114)) || hw::broken.get()) { if(hw::ended.get()) startDecoder(); else hw::broken.put(0); }
-    shared::area->status=check::Status{};
-    memset(&shared::area->blue,0,sizeof shared::area->blue); memset(&shared::area->air,0,sizeof shared::area->air); blueBeat=0;
-    shared::area->air.on=air;
-    seen=check::Status{};
-    fullSeen=shared::area->wantFull; homeSeen=shared::area->wentHome;
-    publish();
+    if(!shared::area) { pendingConnect.clear(); state(4); return; }
+    const unsigned now=GetTickCount();
+    {
+      // Hold both private locks while resetting the shared state. A timed-out
+      // receiver or Bluetooth helper can still be running and own that state.
+      runlock::Guard receiver,bluetooth;
+      const auto r=receiver.open(appid::ReceiverMutex),b=bluetooth.open(appid::BluetoothMutex);
+      if(r==runlock::Failed || b==runlock::Failed) { pendingConnect.clear(); state(4); return; }
+      if(r==runlock::LocalBusy && !running && !pendingConnect.pending && (shared::area->air.on!=0)==air) {
+        // The radio service may already have started before its first status
+        // reached this window. Adopt it instead of stopping a healthy start.
+        changedAt=now; state(1); return;
+      }
+      if(r!=runlock::Ready || b!=runlock::Ready) {
+        if(r==runlock::LocalBusy) shared::area->stop=1;
+        if(b==runlock::LocalBusy) shared::area->blue.stop=1;
+        pendingConnect.request(now,air,100);
+        return;
+      }
+      leftAlone=false;
+      set("wiped",0); blue=0; set("blue",0); wiredAfterBlue=false;
+      if((hw::ended.get() && hw::ended.get()!=(0x10000|114)) || hw::broken.get()) { if(hw::ended.get()) startDecoder(); else hw::broken.put(0); }
+      shared::area->status=check::Status{};
+      memset(&shared::area->blue,0,sizeof shared::area->blue); memset(&shared::area->air,0,sizeof shared::area->air); blueBeat=0;
+      shared::area->air.on=air;
+      seen=check::Status{};
+      fullSeen=shared::area->wantFull; homeSeen=shared::area->wentHome;
+      publish();
+    }
+    pendingConnect.clear();
     wsprintfW(path,L"%s" APP_RECEIVER_EXE_W,g_dir);
     static wchar_t word[]=L"by-app";                      // else it could take itself for started by the radio
     if(!ihu_spawn(path,word)) { ihu_log(L"[host] the receiver did not start, error %u",GetLastError()); state(4); return; }
@@ -569,7 +591,7 @@ if(what==22) {
       return;
     }
     if(what==3) {
-      wiredAfterBlue=false; pendingConnectAt=0;
+      wiredAfterBlue=false; pendingConnect.clear();
       if(shared::area) { shared::area->stop=1; shared::area->status.now=0; }
       return;
     }
@@ -586,12 +608,14 @@ if(what==22) {
     }
     if(blue==1) return;
     if(what==4) {
-      // Not while a receiver works, also one that this app has not noticed yet.
-      if(running==1 || (!running && shared::area && shared::area->status.step && shared::area->status.step!=check::StepDone)) return;
-      pendingConnectAt=0;
+      runlock::Guard receiver,bluetooth;
+      if(running==1 || receiver.open(appid::ReceiverMutex)!=runlock::Ready || bluetooth.open(appid::BluetoothMutex)!=runlock::Ready) {
+        set("wiped",3); return;
+      }
+      pendingConnect.clear();
       ihu_log_end();
       const unsigned left=wipe::run(g_base);
-      if(shared::area) { shared::clear(); memset(shared::area->sound,0,sizeof shared::area->sound); memset(shared::area->mic,0,sizeof shared::area->mic); shared::area->status=check::Status{}; }
+      if(shared::area) { shared::clear(); shared::hush(); shared::area->status=check::Status{}; }
       seen=check::Status{};
       publish(); state(0);
       set("wiped",left ? 2 : 1);
@@ -602,13 +626,13 @@ if(what==22) {
       // The old receiver may still be listening after a disconnect: stop it before starting another,
       // or the second one would only fail on its mutex and say so as an error.
       if(shared::area && shared::area->status.now) return;
-      pendingAir=(what==5); pendingConnectAt=GetTickCount()+50;
+      pendingConnect.request(GetTickCount(),what==5,50);
       if(shared::area) shared::area->stop=1;
       ihu_log(L"[host] reconnecting: stopping the old receiver first");
       return;
     }
     if(running==2 || running==3 || running==4) {
-      pendingAir=(what==5); pendingConnectAt=GetTickCount()+200;
+      pendingConnect.request(GetTickCount(),what==5,200);
       ihu_log(L"[host] reconnecting after the old receiver ended");
       return;
     }
@@ -682,15 +706,9 @@ protected:
       }
     }
     readStatus(); readBlue(); readNames(); automatic();
-    if(pendingConnectAt && (int)(GetTickCount()-pendingConnectAt)>=0) {
-      if(running==1) {
-        if(GetTickCount()-pendingConnectAt<4000) pendingConnectAt=GetTickCount()+100;
-        else { pendingConnectAt=0; ihu_log(L"[host] the old receiver does not end; not starting another"); }
-      } else {
-        pendingConnectAt=0;
-        const bool air=pendingAir; pendingAir=false;
-        startReceiver(air);
-      }
+    if(pendingConnect.ready(GetTickCount())) {
+      if(pendingConnect.expired(GetTickCount())) { pendingConnect.clear(); ihu_log(L"[host] the old receiver does not end; not starting another"); }
+      else startReceiver(pendingConnect.air);
     }
     if(car::beat()) showCar();
     night::poll((unsigned)car::s.info.light,car::s.readAt);

@@ -21,13 +21,13 @@ BOOL ReadFile(HANDLE h,void *to,DWORD n,DWORD *got,void*) { auto &f=disk[name_[(
 BOOL WriteFile(HANDLE h,const void *p,DWORD n,DWORD *put,void*) { if(full_) return 0; auto &f=disk[name_[(size_t)h]]; f.resize(std::max(f.size(),place[(size_t)h]+n)); f.replace(place[(size_t)h],n,(const char*)p,n); place[(size_t)h]+=n; *put=n; return 1; }
 BOOL FlushFileBuffers(HANDLE) { return 1; } DWORD GetFileSize(HANDLE h,DWORD*) { return (DWORD)disk[name_[(size_t)h]].size(); }
 BOOL DeleteFileW(const wchar_t *n) { return (BOOL)disk.erase(n); }
-static int stick_; HANDLE FindFirstFileW(const wchar_t *n,WIN32_FIND_DATAW *e) { const std::wstring s=n; if(s==L"\\UH*") { if(!stick_) return INVALID_HANDLE_VALUE; wcscpy(e->cFileName,L"UHx"); e->dwFileAttributes=FILE_ATTRIBUTE_DIRECTORY; return (HANDLE)8; } if(s==L"\\UH1\\CarPlayLab-off*") return stick_==2 ? (HANDLE)9 : INVALID_HANDLE_VALUE; if(s==L"\\UH1\\SensusCarPlay-off*") return stick_==3 ? (HANDLE)9 : INVALID_HANDLE_VALUE; return disk.count(n) ? (HANDLE)9 : INVALID_HANDLE_VALUE; }
+static int stick_; HANDLE FindFirstFileW(const wchar_t *n,WIN32_FIND_DATAW *e) { const std::wstring s=n; if(s==L"\\UH*") { if(!stick_) return INVALID_HANDLE_VALUE; wcscpy(e->cFileName,L"UHx"); e->dwFileAttributes=FILE_ATTRIBUTE_DIRECTORY; return (HANDLE)8; } if(s==L"\\UH1\\SensusBridge-off*") return stick_==2 ? (HANDLE)9 : INVALID_HANDLE_VALUE; if(s==L"\\UH1\\SensusCarPlay-off*") return stick_==3 ? (HANDLE)9 : INVALID_HANDLE_VALUE; return disk.count(n) ? (HANDLE)9 : INVALID_HANDLE_VALUE; }
 BOOL FindNextFileW(HANDLE,WIN32_FIND_DATAW *e) { if(!wcscmp(e->cFileName,L"UH1")) return 0; wcscpy(e->cFileName,L"UH1"); return 1; } BOOL FindClose(HANDLE) { return 1; }
 int wsprintfW(wchar_t *to,const wchar_t *f,...) { std::wstring s(f); for(size_t i=0;(i=s.find(L"%s",i))!=s.npos;i+=3) s.replace(i,2,L"%ls"); va_list v; va_start(v,f); const int n=vswprintf(to,340,s.c_str(),v); va_end(v); return n; }
 static std::string wide(const char *s) { std::string o; for(;*s;s++) { o+=*s; o+='\0'; } return o; }
 int main(int c,char **v) {
     const wchar_t *base=L"\\q\\",*app=L"\\q\\app\\",*M=L"\\q\\app\\ManifestFile.ini",*S=L"\\q\\data\\autostart",*T=L"\\q\\data\\autostart-try";
-    std::string asleep="\xff\xfe"+wide("[Common]\nPackageID = 0x000000EB\n;erviceProcessName1 = \"CarPlayLabReceiver.exe\"\n\n[Framework]\n");
+    std::string asleep="\xff\xfe"+wide("[Common]\nPackageID = 0x000000EB\n;erviceProcessName1 = \"SensusBridgeReceiver.exe\"\n\n[Framework]\n");
     if(c>1) { FILE *f=fopen(v[1],"rb"); assert(f); char b[32768]; asleep.assign(b,fread(b,1,sizeof b,f)); fclose(f); assert(asleep.size()<32768); }
     std::string awake=asleep; const size_t at=asleep.find(wide(";erviceProcessName1")); assert(at!=asleep.npos && asleep.find(wide("[Common]"))<at && asleep.find(wide("[ApplicationName"))>at); awake[at]='S';
     // The switch: one letter, there and back

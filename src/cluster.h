@@ -9,7 +9,8 @@ enum : unsigned { View=0, Side=1, Eta=2, Size=3, Zoom=4, Count=5, Middle=5 };   
 enum : unsigned { MapWithDirections=0, MapOnly=1, DirectionsOnly=2 };
 enum : unsigned { Top=3, HighResolution=3, DefaultSize=HighResolution, Format='2' };
 static const unsigned char Most[Count]={DirectionsOnly,Top,1,HighResolution,10},Usual[Count]={MapWithDirections,Top,1,DefaultSize,Middle};
-static unsigned char now[Count]={MapWithDirections,Top,1,DefaultSize,Middle};
+using Settings=unsigned char[Count];
+static Settings now={MapWithDirections,Top,1,DefaultSize,Middle};
 static const wchar_t *home;                               // our folder in the radio; none: the usual
 static const wchar_t *file() { static wchar_t w[340]; wsprintfW(w,L"%sdata\\map-view",home); return w; }
 static bool legacy(const wchar_t *name) {
@@ -35,14 +36,15 @@ static bool load(unsigned char (&to)[Count],bool &present) {
     if(n==Count && got[View]=='D') { to[View]=MapWithDirections; to[Side]=Top; }
     return true;
 }
-static void read() {
-    memcpy(now,Usual,Count);
+static void read(Settings &settings) {
+    memcpy(settings,Usual,Count);
     bool present;
-    if(load(now,present) || present || !home) return;
+    if(load(settings,present) || present || !home) return;
     // Carry over the settings of 1.0.28: nav-card-off meant map only, eta-off hid the arrival time.
-    if(legacy(L"nav-card-off")) now[View]=MapOnly;
-    if(legacy(L"eta-off")) now[Eta]=0;
+    if(legacy(L"nav-card-off")) settings[View]=MapOnly;
+    if(legacy(L"eta-off")) settings[Eta]=0;
 }
+static void read() { read(now); }
 // The display geometry was advertised in /info. Defer size changes until a new connection describes the display.
 static bool readActive(bool &reconnect) {
     unsigned char saved[Count]; bool present;
@@ -70,20 +72,20 @@ static bool set(unsigned what,unsigned value) {
 }
 // The phone draws this many points, and we make the 640 x 480 of the display out of them (plane.h): more points, smaller directions and
 // more of the map. The millimetres grow with them, or the phone would only draw everything finer.
-static unsigned width() { static const unsigned short w[]={640,720,800,960}; return w[now[Size]]; }
-static unsigned of(unsigned v) { return (v*width()+320)/640; }
-static unsigned physicalHeight() { return width()==960 ? 124 : of(83); }
+static unsigned width(const Settings &settings=now) { static const unsigned short w[]={640,720,800,960}; return w[settings[Size]]; }
+static unsigned of(unsigned v,const Settings &settings=now) { return (v*width(settings)+320)/640; }
+static unsigned physicalHeight(const Settings &settings=now) { return width(settings)==960 ? 124 : of(83,settings); }
 struct SafeArea { unsigned x,y,w,h; };
-static SafeArea safeArea() {
+static SafeArea safeArea(const Settings &settings=now) {
     // The narrow rectangle keeps the cards and map focus between the gauge arcs.
-    return SafeArea{of(168),of(36),of(304),of(373)};
+    return SafeArea{of(168,settings),of(36,settings),of(304,settings),of(373,settings)};
 }
-static const char *url() {
+static const char *url(const Settings &settings=now) {
     static char all[160];
     static const char *const view[]={"","/map","/instructioncard"},*const side[]={"","&maneuverLayout=leftAligned","&maneuverLayout=rightAligned","&maneuverLayout=topAligned"};
     unsigned n=0;
-    const char *const parts[]={"maps:/car/instrumentcluster",view[now[View]],"?showETA=",
-        now[Eta] ? "yes" : "no",now[View]==MapOnly ? "" : side[now[Side]],"&showSpeedLimit=no"};
+    const char *const parts[]={"maps:/car/instrumentcluster",view[settings[View]],"?showETA=",
+        settings[Eta] ? "yes" : "no",settings[View]==MapOnly ? "" : side[settings[Side]],"&showSpeedLimit=no"};
     for(const char *part:parts) while(*part) all[n++]=*part++;
     all[n]=0;
     return all;

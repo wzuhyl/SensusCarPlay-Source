@@ -3,7 +3,21 @@
 #include <cstdio>
 #include <initializer_list>
 #include "../src/full.h"
+#include "../src/reconnect.h"
 int main() {
+    for(unsigned start:{0u,1000u,0xfffffe00u}) {
+        PendingConnect p{};
+        p.request(start,false,50);
+        assert(!p.ready(start+49) && p.ready(start+50) && !p.expired(start+50));
+        for(unsigned t=50;t<PendingConnect::Most;t+=100) {
+            assert(!p.expired(start+t));
+            p.request(start+t,true,100);
+        }
+        assert(p.air && p.expired(start+PendingConnect::Most));
+        p.clear(); assert(!p.ready(start+5000));
+        p.request(start+5000,false,20);
+        assert(!p.expired(start+5020) && p.ready(start+5020) && !p.air);
+    }
     for(unsigned start:{1000u,0xfffffe00u}) for(unsigned lost=0;lost<8;lost++) {     // also where the clock begins anew
         FullScreen f; f.opened(start);
         unsigned asks=0,t=0; bool full=false;

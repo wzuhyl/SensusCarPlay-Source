@@ -12,7 +12,10 @@ struct Sound {
     short data[Size];
     // Only the receiver publishes formats. An odd version means its fields are being changed.
     void start(unsigned frequency,unsigned count,unsigned type,unsigned phoneCall) {
-        __atomic_add_fetch(&format,1u,__ATOMIC_ACQ_REL);
+        // A receiver killed during start may have left the version odd. Never
+        // expose a half-published format, even on its replacement's first stream.
+        const unsigned writing=__atomic_load_n(&format,__ATOMIC_RELAXED)|1u;
+        __atomic_exchange_n(&format,writing,__ATOMIC_ACQ_REL);
         __atomic_store_n(&first,__atomic_load_n(&in,__ATOMIC_ACQUIRE),__ATOMIC_RELAXED);
         __atomic_store_n(&rate,frequency,__ATOMIC_RELAXED);
         __atomic_store_n(&channels,count,__ATOMIC_RELAXED);
@@ -20,7 +23,20 @@ struct Sound {
         __atomic_store_n(&call,phoneCall,__ATOMIC_RELAXED);
         __atomic_store_n(&on,1u,__ATOMIC_RELAXED);
         __atomic_add_fetch(&turn,1u,__ATOMIC_RELEASE);
-        __atomic_add_fetch(&format,1u,__ATOMIC_RELEASE);
+        __atomic_store_n(&format,writing+1,__ATOMIC_RELEASE);
+    }
+    void stop() {
+        __atomic_store_n(&on,0u,__ATOMIC_RELEASE);
+        const unsigned interrupted=__atomic_load_n(&format,__ATOMIC_ACQUIRE);
+        if(!(interrupted&1)) return;
+        // Discard fields that a previous, terminated receiver did not finish.
+        __atomic_store_n(&first,__atomic_load_n(&in,__ATOMIC_ACQUIRE),__ATOMIC_RELAXED);
+        __atomic_store_n(&rate,0u,__ATOMIC_RELAXED);
+        __atomic_store_n(&channels,0u,__ATOMIC_RELAXED);
+        __atomic_store_n(&kind,0u,__ATOMIC_RELAXED);
+        __atomic_store_n(&call,0u,__ATOMIC_RELAXED);
+        __atomic_add_fetch(&turn,1u,__ATOMIC_RELEASE);
+        __atomic_store_n(&format,interrupted+1,__ATOMIC_RELEASE);
     }
     struct View {
         unsigned version,turn,first,rate,channels,kind,call;
@@ -46,6 +62,59 @@ struct Sound {
         __atomic_store_n(&out,at,__ATOMIC_RELEASE);
         __atomic_store_n(&accepted,v.turn,__ATOMIC_RELEASE);
     }
+};
+// The receiver publishes a new microphone ticket on every SETUP/TEARDOWN. The
+// capture thread acknowledges it before publishing samples; the receiver never
+// reads a ring position from a different ticket. Each side owns its own cursor.
+struct Microphone {
+    enum : unsigned { Size=1u<<14, RateMask=7, CallBit=8, FormatMask=15 };
+    unsigned request,published,accepted,first,in,out;
+    short data[Size];
+    static unsigned rate(unsigned ticket) {
+        static const unsigned rates[]={0,8000,16000,24000,32000,44100,48000,0};
+        return rates[ticket&RateMask];
+    }
+    static bool call(unsigned ticket) { return (ticket&CallBit)!=0; }
+    unsigned ticket() const { return __atomic_load_n(&request,__ATOMIC_ACQUIRE); }
+    bool active(unsigned t) const { return rate(t) && ticket()==t; }
+    unsigned configure(unsigned frequency=0,bool phoneCall=false) {
+        unsigned config=0;
+        for(unsigned i=1;i<=6;i++) if(rate(i)==frequency) { config=i|(phoneCall ? CallBit : 0u); break; }
+        const unsigned next=((ticket()&~FormatMask)+FormatMask+1)|config;
+        __atomic_store_n(&request,next,__ATOMIC_RELEASE);
+        return next;
+    }
+    // UI/capture side. Use the new stream's boundary until the receiver has
+    // accepted it. A new ticket cannot expose old samples even if a reset raced
+    // with this thread while it was copying an old driver buffer.
+    unsigned writable(unsigned t,unsigned &at) {
+        if(!active(t)) return 0;
+        at=__atomic_load_n(&in,__ATOMIC_RELAXED);
+        if(__atomic_load_n(&published,__ATOMIC_ACQUIRE)!=t) {
+            __atomic_store_n(&first,at,__ATOMIC_RELAXED);
+            __atomic_store_n(&published,t,__ATOMIC_RELEASE);
+        }
+        const unsigned read=__atomic_load_n(&accepted,__ATOMIC_ACQUIRE)==t ?
+            __atomic_load_n(&out,__ATOMIC_ACQUIRE) : __atomic_load_n(&first,__ATOMIC_RELAXED);
+        const unsigned used=at-read;
+        return used<=Size ? Size-used : 0;
+    }
+    void commit(unsigned t,unsigned at) {
+        if(active(t)) __atomic_store_n(&in,at,__ATOMIC_RELEASE);
+    }
+    // Receiver side. Never move the consumer cursor from the capture thread.
+    unsigned readable(unsigned t,unsigned &at) {
+        if(!active(t) || __atomic_load_n(&published,__ATOMIC_ACQUIRE)!=t) return 0;
+        if(__atomic_load_n(&accepted,__ATOMIC_RELAXED)!=t) {
+            consume(__atomic_load_n(&first,__ATOMIC_RELAXED));
+            __atomic_store_n(&accepted,t,__ATOMIC_RELEASE);
+        }
+        at=__atomic_load_n(&out,__ATOMIC_RELAXED);
+        const unsigned end=__atomic_load_n(&in,__ATOMIC_ACQUIRE);
+        if(end-at>Size) { consume(end); return 0; }
+        return end-at;
+    }
+    void consume(unsigned at) { __atomic_store_n(&out,at,__ATOMIC_RELEASE); }
 };
 // App -> receiver: the place granted by the radio. Receiver -> app: the phone's confirmed area.
 // Hidden in 'confirmed' means the regular, full-only session. Unknown keeps full
@@ -73,7 +142,6 @@ static inline bool touchLayout(unsigned place,unsigned confirmed,unsigned config
         (!confirmed || (confirmed==place && (!shape || (shape==place && drawn==config))));
 }
 struct Area {
-    enum : unsigned { MicSize=1u<<14 };
     unsigned queue[6]; unsigned char ring[projection::Queue::Capacity];      // as queue.h reads it
     unsigned stop,wantMain,fingers,finger[64];           // fingers: how many were put; x | y<<10 | down<<20 | id<<23 (id: which of the two)
     unsigned keys,key[8];                                // the car's buttons for the phone, put like the fingers: 3 play or pause, 4 next, 5 previous
@@ -99,7 +167,7 @@ struct Area {
     unsigned place,confirmed,expand;                     // expand: the phone asks the app for the whole screen
     unsigned micMode;                                     // the microphone is set up for a call (voice.h); to be undone
     unsigned borrowed;                                    // for which kind of sound the radio holds its own back (lent.h); to be given back
-    unsigned micRate,micIn,micOut; short mic[MicSize];   // micRate: 0, the phone does not listen
+    Microphone mic;
     unsigned assistant; unsigned char assistantKey[16]; // the assistant button (wheel.h): 1 down, 2 up; session.h sends requestSiri
     unsigned wentHome;                                   // goes up when the car's icon is touched on the phone's screen: show the app's page again (session.h, main.cpp)
     unsigned mapAsk;                                     // goes up when the dashboard settings change: ask the driver display again (main.cpp, session.h)
@@ -126,7 +194,7 @@ static bool open() {
     auto create=lib ? (HANDLE(*)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*))GetProcAddressW(lib,L"CreateFileMappingW") : 0;
     auto map=lib ? (void*(*)(HANDLE,DWORD,DWORD,DWORD,DWORD))GetProcAddressW(lib,L"MapViewOfFile") : 0;
     if(!create || !map) return false;
-    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area33");
+    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area34");
     if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
     if(!area) ihu_log(L"[shared] no memory, error %u",GetLastError());
     return area!=0;
@@ -150,8 +218,8 @@ static void clear(bool changing=false) {
 }
 // The receiver has gone, or begins: nobody else ends the sound and the microphone of the one before
 static void hush() {
-    for(Sound &s:area->sound) __atomic_store_n(&s.on,0u,__ATOMIC_RELEASE);
-    area->micRate=0; area->duck=0;
+    for(Sound &s:area->sound) s.stop();
+    area->mic.configure(); __atomic_store_n(&area->duck,0u,__ATOMIC_RELEASE);
 }
 // data: aligned to four bytes, the parts with their lengths in front
 static bool put(const void *data,unsigned n) {

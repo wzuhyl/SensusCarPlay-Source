@@ -50,8 +50,12 @@ struct Motion {
     bool claim(U from,U to) {
         return __atomic_compare_exchange_n(&ready.value,&from,to,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     }
-    void drain() {
-        while(ready.get() && !claim(Fresh,Empty) && !claim(Retained,Empty)) Sleep(1);
+    bool drain(bool (*cancel)()=nullptr) {
+        while(ready.get() && !claim(Fresh,Empty) && !claim(Retained,Empty)) {
+            if(cancel && cancel()) return false;
+            Sleep(1);
+        }
+        return true;
     }
     void pack() {
         for(U i=0;i<vh*3/2;i++) {
@@ -106,7 +110,7 @@ static U play(Component *c,U port[][24]) {
     while(!source.over() && !source.paused() && !newStream()) {
         if(fault.get()) return fault.get();
         U err;
-        if(!source.clearImages && !motion.takes.get()) motion.ready.put(0);
+        if(!source.clearImages && !motion.takes.get()) motion.claim(Motion::Fresh,Motion::Empty);
         // Only the newest picture is of use when the screen is slower. It is kept until the
         // screen has taken the one before, so a still image always ends on the last one.
         for(U k=0;k<port[1][4];k++) {
@@ -270,9 +274,12 @@ static DWORD run(void*) {
         if(source.epoch && epoch!=source.epoch()) continue;
         if(!unit || !w) { if(unit) source.pop(); source.want(); Sleep(4); continue; }
         if(w<16 || h<16 || w>Motion::Width || h>Motion::Height || (w|h)&1) { ihu_log(L"[decoder] size %u x %u is not for us",w,h); code=139; break; }
-        // Whoever still reads the last picture is done well within this time.
-        for(U i=0;i<20 && motion.takes.get() && motion.ready.get();i++) Sleep(10);
-        motion.ready.put(0);
+        // The packed instrument frame is also borrowed until the plane or GL
+        // upload releases it. A slow renderer must not be overwritten by a
+        // decoder restart, even when a new stream has a different geometry.
+        if(!motion.drain(source.over)) break;
+        if(source.over()) break;
+        if(source.paused() || (source.epoch && epoch!=source.epoch())) continue;
         motion.vw=w; motion.vh=h; motion.epoch=epoch;
         const U before=motion.decoded.get();
         ihu_log(L"[decoder] starts, %u x %u",w,h);

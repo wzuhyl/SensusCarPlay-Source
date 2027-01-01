@@ -6,7 +6,7 @@
 #include "plane.h"
 namespace dim {
 using U=unsigned;
-using hw::motion;
+using hw::motion; using hw::Motion;
 enum : U { W=640, H=480, Quiet=3000 };
 struct Surface { int w,h,zero; U shown,back,more[11]; };
 struct Window { int w,h; U first,second; int spare[8]; };       // EGL keeps its address
@@ -119,13 +119,14 @@ static U draw() {
             motion.takes.put(1);
             while(!code && !finished) {
                 const U epoch=streamEpoch();
-                bool fresh=motion.ready.get()!=0;
-                if(fresh && motion.epoch!=epoch) { motion.ready.put(0); fresh=false; }
+                bool fresh=motion.claim(Motion::Fresh,Motion::Drawing);
+                if(fresh && motion.epoch!=epoch) { motion.ready.put(Motion::Empty); fresh=false; }
                 const U now=GetTickCount();
                 if(on && (shownEpoch!=epoch || (!fresh && (int)(now-lastAt.get())>(int)Quiet))) {
                     on=false;
                     Disable(0xC11);
                     for(U k=0;k<3 && !code;k++) { Clear(0x4000); if(!SwapBuffers(display,surface)) code=9; }
+                    if(fresh) motion.ready.put(Motion::Fresh);    // draw the new stream after clearing the old plane
                     ihu_log(L"[dim] phone not heard, display given back after %u frames",frames);
                     continue;
                 }
@@ -162,7 +163,7 @@ static U draw() {
                 beat+=took;
                 if(on && took>20) { ++missed; steady=0; most=wait>2 ? wait-1 : 1; wait=wait>2 ? wait-2 : 0; }
                 else if(++steady>=30) { steady=0; if(wait<most) ++wait; else if(most<12 && frames%600<30) ++most; }
-                if(fresh) motion.ready.put(0);
+                if(fresh) motion.ready.put(Motion::Empty);
                 if(!ok) { code=9; break; }
                 if(!on) ihu_log(L"[dim] map %u x %u on the driver display, GL error %u",width,height,glError());
                 on=true;
@@ -199,15 +200,15 @@ static bool drawOwn() {
     while(good && !finished) {
         const U epoch=streamEpoch();
         if(plane::open_ && shownEpoch!=epoch && !(good=plane::close())) break;
-        if(!motion.ready.get()) {
+        if(!motion.claim(Motion::Fresh,Motion::Drawing)) {
             if(plane::open_ && (int)(GetTickCount()-lastAt.get())>(int)Quiet) { ihu_log(L"[dim] phone not heard, display given back"); good=plane::close(); }
             else good=plane::stay();
             Sleep(4);
             continue;
         }
-        if(motion.epoch!=epoch) { motion.ready.put(0); continue; }
+        if(motion.epoch!=epoch) { motion.ready.put(Motion::Empty); continue; }
         good=plane::draw(motion.pixels,motion.vw,motion.vh,Top,Lines);
-        motion.ready.put(0);
+        motion.ready.put(Motion::Empty);
         if(good) { shownEpoch=epoch; ++drawn; own=1; }
     }
     motion.takes.put(0);
