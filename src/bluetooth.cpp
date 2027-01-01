@@ -25,7 +25,7 @@ extern "C" int ihu_main(void) {
         if(lock==runlock::OtherBusy && shared::open()) {
             ihu_log(L"[bluetooth] the original CarPlay Bluetooth helper is running");
             shared::area->blue.error=183;
-            shared::area->stop=1;
+            shared::requestStop();
             __atomic_store_n(&shared::area->blue.done,1u,__ATOMIC_RELEASE);
         }
         return 1;
@@ -38,7 +38,7 @@ extern "C" int ihu_main(void) {
     DeleteFileW(file);
     ihu_log_to_file(file);
     begun=GetTickCount();
-    ihu_log(L"[bluetooth] " APP_PREFIX_W L" 1.0.34-beta-cn");
+    ihu_log(L"[bluetooth] " APP_PREFIX_W L" 1.0.34-vocarplay-beta1");
     static const wchar_t *const reports[]={L"bluetooth.txt"};
     live::begin(base,reports,1,0);
     source::repair(base);                                 // a test cut short last time may have left the car's internet switched
@@ -46,13 +46,16 @@ extern "C" int ihu_main(void) {
     auto &b=shared::area->blue; auto &air=shared::area->air; auto &status=shared::area->status;
     b.beat=1;
     // The receiver first: the phone has to be told its door.
-    for(int i=0;i<200 && !__atomic_load_n(&air.known,__ATOMIC_ACQUIRE) && !b.stop && status.step!=check::StepDone;i++) { b.beat=GetTickCount()-begun+1; Sleep(100); }
+    for(int i=0;i<200 && !__atomic_load_n(&air.known,__ATOMIC_ACQUIRE) && !b.stop && !shared::stopRequested() && status.step!=check::StepDone;i++) { b.beat=GetTickCount()-begun+1; Sleep(100); }
     blue::Net &net=blue::net;
     net.port=air.port; memcpy(net.id,air.id,sizeof net.id); memcpy(net.mac,air.mac,sizeof net.mac); memcpy(net.number,air.number,6); net.ip=places::ours;
-    if(!air.known) { ihu_log(L"[bluetooth] the receiver is not there"); shared::area->stop=1; __atomic_store_n(&b.done,1u,__ATOMIC_RELEASE); live::finish(); return 3; }
+    if(!air.known || b.stop || shared::stopRequested() || status.step==check::StepDone) {
+        ihu_log(L"[bluetooth] the receiver is not ready or the test was stopped");
+        shared::requestStop(); __atomic_store_n(&b.done,1u,__ATOMIC_RELEASE); live::finish(); return 3;
+    }
     HANDLE side=CreateThread(0,0,hotspot::run,0,0,0);
     unsigned lookAt=0,begunSeen=0,upSeen=0,told=0;
-    blue::run([&]{ return b.stop!=0 || shared::area->stop || status.step==check::StepStopping || status.step==check::StepDone; },[&]{
+    blue::run([&]{ return b.stop!=0 || shared::stopRequested() || status.step==check::StepStopping || status.step==check::StepDone; },[&]{
         b.step=blue::best; b.error=blue::code; b.tries=blue::tries_; b.hotspot=hotspot::state(); b.devices=hotspot::devices; b.beat=GetTickCount()-begun+1;
         if(!told && blue::best>=blue::Trusted) { told=1; traces::tell(L"a phone is there"); }
         if(lookAt && (int)(GetTickCount()-lookAt)<1000) return;
@@ -71,7 +74,7 @@ extern "C" int ihu_main(void) {
         return true;
     },[&]{ return status.now ? 2 : status.joined ? 1 : 0; });
     traces::tell(L"at the end");
-    shared::area->stop=1;                                 // no more phone to wait for
+    shared::requestStop();                               // no more phone to wait for
     if(side) {
         __atomic_store_n(&hotspot::restore,1u,__ATOMIC_RELEASE);
         // Keep the Bluetooth interlocks until the Wi-Fi is confirmed restored

@@ -101,7 +101,7 @@ static bool available() {
         !__atomic_load_n(&shared::area->guidanceBorrowed,__ATOMIC_ACQUIRE);
 }
 static bool request(unsigned kind) {
-    if(shared::area->audio.stopped() || shared::area->stop || !available()) return false;
+    if(shared::area->audio.stopped() || shared::stopRequested() || !available()) return false;
     heard=answers; asked=GetTickCount(); __atomic_store_n(&done,0u,__ATOMIC_RELEASE);
     __atomic_store_n(&shared::area->borrowed,kind,__ATOMIC_RELEASE);
     __atomic_store_n(&want,kind,__ATOMIC_RELEASE);
@@ -117,10 +117,10 @@ static Reply poll() {
 static bool start(unsigned kind) {
     if(!ready()) return false;
     const unsigned t=GetTickCount();
-    while(!available()) { if(shared::area->audio.stopped() || shared::area->stop || GetTickCount()-t>3000) { ihu_log(L"[lent] the radio does not answer or the session is stopping"); return false; } Sleep(5); }
+    while(!available()) { if(shared::area->audio.stopped() || shared::stopRequested() || GetTickCount()-t>3000) { ihu_log(L"[lent] the radio does not answer or the session is stopping"); return false; } Sleep(5); }
     if(!request(kind)) return false;
     while(poll()==Pending) {
-        if(shared::area->audio.stopped() || shared::area->stop) { stop(); return false; }
+        if(shared::area->audio.stopped() || shared::stopRequested()) { stop(); return false; }
         if(GetTickCount()-asked>3000) { ihu_log(L"[lent] the radio does not answer"); stop(); return false; }
         Sleep(5);
     }

@@ -42,7 +42,7 @@ run session-map-watchdog "$T/host" --map-watchdog
 run session-review-replies "$T/host" --review-replies
 mkdir -p "$T/review-settings"
 run session-review-resolution "$T/host" --review-resolution "$T/review-settings"
-for way in programs service send-timeout identity; do run receiver-$way "$T/receiver" $way; done
+for way in programs service send-timeout identity startup-stop startup-stop-drain; do run receiver-$way "$T/receiver" $way; done
 run preview "$P" preview.py --test
 run qml51 "$P" tests/qml51.py
 run paint "$P" tests/paint.py

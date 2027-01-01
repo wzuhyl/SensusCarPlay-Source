@@ -32,11 +32,14 @@ def check(folder):
     assert f'PackageID = {config["PackageID"]}' in manifest
     assert f'ApplicationName = "{config["ApplicationName"]}"' in manifest
     assert f'PartNumber = "{config["PartNumber"]}"' in manifest
+    assert f'ApplicationVersion = {config["Version"]}' in manifest
+    assert f'BuildVersion = "v{config["VersionName"]}"' in manifest
     assert f'ViewProcessName = "{config["ViewProcess"]}"' in manifest
     assert f';erviceProcessName1 = "{config["SleepingService"]}"' in manifest
     assert not re.search(r'^ServiceProcessName[0-9]+\s*=', manifest, re.M)
     expected = {config[key] for key in ('ViewProcess', 'SleepingService', 'BluetoothProcess')}
     assert {p.name for p in folder.glob('*.exe') if p.is_file()} == expected
+    assert json.loads((folder/'store.json').read_text(encoding='utf-8'))['version'] == config['VersionName']
 
 
 if len(sys.argv) == 2:

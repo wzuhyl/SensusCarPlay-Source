@@ -5,6 +5,7 @@
 #include "../src/libraries.h"
 #undef ihu_log
 static bool refuse,silent,lost; static int first0;
+static unsigned startupCancel; static std::atomic<bool> startupMapped; static unsigned socketStarts;
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <netinet/in.h>
@@ -96,7 +97,7 @@ DWORD GetModuleFileNameW(HANDLE,wchar_t *o,DWORD) { wcscpy(o,L"\\HDD3\\Qt\\0x000
 // ---- the radio's sockets on those of this computer
 static bool air;    // without a cable: everything over IPv4
 static void there(const void *a,sockaddr_in6 &o) { const bool v4=((const unsigned char*)a)[0]==2; assert(v4 || !air); memcpy(&o,a,v4?16:28); if(v4) { assert(((const unsigned char*)a)[0]==2 && !((const unsigned char*)a)[1]); auto &f=(sockaddr_in&)o; LENGTH(f.sin_len=16;) f.sin_family=AF_INET; return; } assert(((const unsigned char*)a)[0]==23 && !((const unsigned char*)a)[1]); LENGTH(o.sin6_len=28;) o.sin6_family=AF_INET6; } static void back(const sockaddr_in6 &i,void *a) { memcpy(a,&i,air?16:28); ((unsigned char*)a)[0]=air?2:23; ((unsigned char*)a)[1]=0; }
-static int w_start(WORD,void*) { return 0; } static unsigned w_open(int f,int t,int) { assert(f==(air?2:23) || (lost && f==2)); int s=socket(f==2?AF_INET:AF_INET6,t,0),one=1; setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&one,4); return (unsigned)s; }
+static int w_start(WORD,void*) { ++socketStarts; return 0; } static unsigned w_open(int f,int t,int) { assert(f==(air?2:23) || (lost && f==2)); int s=socket(f==2?AF_INET:AF_INET6,t,0),one=1; setsockopt(s,SOL_SOCKET,SO_REUSEADDR,&one,4); return (unsigned)s; }
 static int w_bind(unsigned s,const void *a,int n) { assert(n==(((const unsigned char*)a)[0]==2?16:28)); sockaddr_in6 o; there(a,o); return bind((int)s,(sockaddr*)&o,n); } static int w_listen(unsigned s,int n) { return listen((int)s,n); }
 static unsigned w_accept(unsigned s,void *a,int *n) { assert(*n==28); sockaddr_in6 i; socklen_t k=28; int r=accept((int)s,(sockaddr*)&i,&k); back(i,a); return (unsigned)r; }
 static int w_connect(unsigned s,const void *a,int n) { sockaddr_in6 o; there(a,o); const bool v4=((const unsigned char*)a)[0]==2; assert(n==(v4?16:28)); assert(v4 || o.sin6_scope_id==(o.sin6_addr.s6_addr[0]==0xfe?7u:0u)); return connect((int)s,(sockaddr*)&o,n); }
@@ -138,12 +139,51 @@ static HANDLE t_open(DWORD,BOOL,DWORD id) { assert(id>=50 && id<=52); return (HA
 static BOOL t_read(HANDLE id,const void *a,void *to,DWORD n,DWORD *got) { const size_t at=(size_t)a-0x10000; assert(id==(HANDLE)51 || id==(HANDLE)52 || id==(HANDLE)0x42); if(at+n>image.size()) return 0; if(at==8192 || (headless && !at)) return 0; memcpy(to,&image[at],n); *got=n; return 1; }
 static BOOL rnd(DWORD n,BYTE *p) { arc4random_buf(p,n); return 1; }
 HANDLE LoadLibraryW(const wchar_t*) { return (HANDLE)1; }
-namespace shared { static bool open() { area=new Area(); area->air.on=air; return true; } }
+namespace shared {
+static bool open() {
+    area=new Area(); area->air.on=air;
+    if(startupCancel==1) requestStop();
+    if(startupCancel==2) {
+        assert(area->audio.enter(AudioGate::Media));
+        area->nativeBorrowed=1;
+        startupMapped=true;
+    }
+    return true;
+}
+}
 // The memory in which the radio's programs call each other is not there (wheel.h has a test of its own)
 static HANDLE t_memory(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*) { SetLastError(0); return (HANDLE)99; } static void *t_view(HANDLE,DWORD,DWORD,DWORD,DWORD) { assert(!"nothing to see"); return 0; }
 void *GetProcAddressW(HANDLE,const wchar_t *n) { static const std::map<std::wstring,void*> f={{L"??0QCoreApplication@@QAA@AAHPAPADH@Z",(void*)q_make},{L"?exec@QCoreApplication@@SAHXZ",(void*)q_loop},{L"SetFilePointer",(void*)SetFilePointer},{L"CreateFileMappingW",(void*)t_memory},{L"MapViewOfFile",(void*)t_view},{L"MoveFileW",(void*)MoveFileW},{L"DeviceIoControl",(void*)ctl},{L"CreateToolhelp32Snapshot",(void*)t_snap},{L"CloseToolhelp32Snapshot",(void*)t_close},{L"Process32First",(void*)t_proc},{L"Process32Next",(void*)t_proc},{L"Module32First",(void*)t_mod},{L"Module32Next",(void*)t_mod},{L"ReadProcessMemory",(void*)t_read},{L"OpenProcess",(void*)t_open},{L"CeSetThreadPriority",(void*)t_close},{L"AddVectoredExceptionHandler",(void*)t_close},{L"WriteProcessMemory",(void*)t_read},{L"IsBadReadPtr",(void*)t_close},{L"FreeLibrary",(void*)t_close},{L"LoadLibraryExW",(void*)t_load},{L"CeGenRandom",(void*)rnd},{L"WSAStartup",(void*)w_start},{L"socket",(void*)w_open},{L"bind",(void*)w_bind},{L"listen",(void*)w_listen},{L"accept",(void*)w_accept},{L"connect",(void*)w_connect},{L"recv",(void*)w_recv},{L"send",(void*)w_send},{L"recvfrom",(void*)w_from},{L"sendto",(void*)w_to},{L"closesocket",(void*)w_close},{L"select",(void*)w_select},{L"ioctlsocket",(void*)w_control},{L"setsockopt",(void*)w_option},{L"WSAGetLastError",(void*)w_error},{L"getsockopt",(void*)w_state},{L"DNSServiceRegister",(void*)d_an},{L"DNSServiceBrowse",(void*)d_br},{L"DNSServiceResolve",(void*)d_re},{L"DNSServiceGetAddrInfo",(void*)d_ad},{L"DNSServiceRefSockFD",(void*)d_so},{L"DNSServiceProcessResult",(void*)d_pr},{L"DNSServiceRefDeallocate",(void*)d_cl},{L"IcmpCreateFile",(void*)e_open},{L"IcmpSendEcho",(void*)e_echo},{L"IcmpCloseHandle",(void*)e_close},{L"GetAdaptersInfo",(void*)e_none},{L"GetTcpTable",(void*)e_none},{L"FwpmEngineOpen0",(void*)f_open},{L"FwpmEngineClose0",(void*)f_close},{L"FwpmSubLayerAdd0",(void*)f_layer},{L"FwpmFilterAdd0",(void*)f_add}}; auto i=f.find(n); if(i==f.end()) { std::wstring w=n; assert(w.rfind(L"NGFX",0)==0 || w[0]==L'?' || w.rfind(L"egl",0)==0 || w.rfind(L"OMX",0)==0 || w.rfind(L"gl",0)==0); return 0; } return i->second; }
 static int w_state(unsigned s,int a,int b,void *v,int *n) { assert(a==0xffff && b==0x1007); socklen_t k=4; int r=getsockopt((int)s,SOL_SOCKET,SO_ERROR,v,&k); *n=4; return r; }
 int main(int c,char **v) {
+    if(c>1 && (!strcmp(v[1],"startup-stop") || !strcmp(v[1],"startup-stop-drain"))) {
+        startupCancel=!strcmp(v[1],"startup-stop") ? 1 : 2;
+        std::thread stopper;
+        {
+            runlock::Guard audio;
+            if(startupCancel==2) {
+                assert(audio.open(appid::AudioMutex)==runlock::Ready);
+                stopper=std::thread([] {
+                    while(!startupMapped || shared::area->status.step!=check::StepStopping) Sleep(20);
+                    shared::requestStop();
+                    Sleep(300);
+                    assert(shared::stopRequested() && !shared::audioQuiescent());
+                    shared::area->audio.leave(shared::AudioGate::Media);
+                    __atomic_store_n(&shared::area->nativeBorrowed,0u,__ATOMIC_RELEASE);
+                });
+            }
+            assert(!ihu_main());
+            if(stopper.joinable()) stopper.join();
+            assert(shared::stopRequested() && shared::area->audio.stopped() && shared::audioQuiescent());
+            assert(shared::area->status.step==check::StepDone && !shared::area->status.problem);
+            assert(!socketStarts && !wallOpen && rules.empty() && !shared::area->air.known);
+            assert(said.find("stopped before starting the session workers")!=said.npos);
+            assert(!mutexRefs.count(appid::ReceiverMutex) && !mutexRefs.count(appid::ReceiverGuard));
+        }
+        assert(mutexRefs.empty());
+        delete shared::area; shared::area=0;
+        puts("Startup cancellation preserves the stop request: OK"); return 0;
+    }
     if(c>1 && !strcmp(v[1],"identity")) {
         // The new receiver uses a private lock and respects the original's
         // active-hardware lock in both start orders.

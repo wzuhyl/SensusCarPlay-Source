@@ -3,13 +3,16 @@
 
 用法:
   python tools/verify_vbf.py <file.vbf> [--app-version N] [--package-id ID] [--deploy-vbf PATH]
+                                    [--package-dir PATH] [--sw-version XX]
 
 需要 SPAppstore 的 deploy-vbf.py；默认在旧工作区 SPAppstore/tools 下寻找，
 也可用 --deploy-vbf 或环境变量 SENSUS_DEPLOY_VBF 指定。
 """
 import argparse
 import importlib.util
+import ntpath
 import os
+from pathlib import Path
 import re
 import struct
 import sys
@@ -71,6 +74,8 @@ def main():
     ap.add_argument("--package-id", type=lambda value: int(value, 0), default=int(config['PackageID'], 0))
     ap.add_argument("--view-process", help="历史安装包的 ViewProcessName")
     ap.add_argument("--app-version", help="期望的 ApplicationVersion（默认只打印不校验）")
+    ap.add_argument("--package-dir", type=Path, help="核对部署目的路径及本次构建的每个文件")
+    ap.add_argument("--sw-version", help="校验部署零件号、格式与软件版本字母")
     ap.add_argument("--deploy-vbf", default=os.environ.get("SENSUS_DEPLOY_VBF", os.path.join(OLD, "SPAppstore", "tools", "deploy-vbf.py")))
     a = ap.parse_args()
 
@@ -81,16 +86,27 @@ def main():
     raw = open(a.vbf, "rb").read()
     hdr, fields, mods, payload = dv.check(raw)
     print("VBF: %s (%d bytes)" % (os.path.basename(a.vbf), len(raw)))
+    header = {}
     for k in ("sw_part_number", "sw_version", "sw_part_type", "data_format_identifier", "ecu_address"):
         m = re.search(k + r"\s*=\s*([^;]+);", hdr)
         print("  %-24s %s" % (k, m.group(1).strip() if m else "-"))
+        if m:
+            header[k] = m.group(1).strip().strip('"')
+    if a.sw_version:
+        assert header == {
+            'sw_part_number': '31667039', 'sw_version': a.sw_version, 'sw_part_type': 'EXE',
+            'data_format_identifier': '0x10', 'ecu_address': '0x1201',
+        }, header
     print("  modules:", [(m["P"], len(m["files"])) for m in mods])
 
-    app = {}
+    app, destinations = {}, {}
     it = iter(payload)
     for m in mods:
         for fname, _a, _l in m["files"]:
             data = next(it)
+            dest = ntpath.normpath('\\' + m['P'] + '\\' + fname).casefold()
+            assert dest not in destinations, "duplicate deployment destination " + dest
+            destinations[dest] = data
             r = in_app(m["P"], fname)
             if r:
                 rel, pid = r
@@ -120,7 +136,8 @@ def main():
         assert get("ApplicationName") == config['ApplicationName']
         assert get("PartNumber") == config['PartNumber']
         expected_view = config['ViewProcess']
-        assert config['SleepingService'] in app and config['BluetoothProcess'] in app
+        for key in ('SleepingService', 'BluetoothProcess'):
+            assert config[key] in app and runs_here(app[config[key]]), config[key] + " is missing or is not an ARM PE"
     if expected_view:
         assert get("ViewProcessName") == expected_view
     assert get("ViewProcessName") in app, "view exe missing from VBF"
@@ -135,6 +152,21 @@ def main():
     assert "ManifestFile.ini" in app and "icon.png" in app and "app_pane.png" in app
     if a.app_version:
         assert get("ApplicationVersion") == str(a.app_version), "ApplicationVersion %s != %s" % (get("ApplicationVersion"), a.app_version)
+    if a.package_dir:
+        built = {p.relative_to(a.package_dir).as_posix(): p.read_bytes()
+                 for p in a.package_dir.rglob('*') if p.is_file()}
+        assert app == built, "the VBF app files differ from the build"
+        assert get('ApplicationVersion') == config['Version']
+        assert get('BuildVersion') == 'v' + config['VersionName']
+        base = '\\HDD3\\Qt\\0x%08X' % pid
+        expected = {ntpath.normpath(base + '\\app\\' + rel).casefold(): data
+                    for rel, data in built.items()}
+        expected[(base + '\\data\\placeholder.txt').casefold()] = (
+            'Keeps \\HDD3\\Qt\\0x%08X\\data in place.' % pid).encode()
+        for kind, key in (('APPICON', 'IconPath'), ('OTAICON', 'IconPathOTA')):
+            expected[('\\SD\\Qt\\%s\\0x%08X001.png' % (kind, pid)).casefold()] = built[get(key)]
+        assert destinations == expected, "the VBF contains unexpected files, destinations or data"
+        print("  all files and deployment destinations match the build")
     assert "ServiceProcessName" not in t
     for rel in app:
         assert rel and not rel.startswith("/") and "\\" not in rel and ".." not in rel.split("/") and ":" not in rel and len(rel) <= 180, rel

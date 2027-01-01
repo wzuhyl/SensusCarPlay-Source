@@ -209,6 +209,12 @@ struct Area {
     unsigned guidanceBorrowed,nativeBorrowed;             // HMI source 21 and QtVictoriaIF output requests still to be returned
 };
 static Area *area;
+static inline bool stopRequested() { return area && __atomic_load_n(&area->stop,__ATOMIC_ACQUIRE); }
+static inline void requestStop() {
+    if(area) { __atomic_store_n(&area->stop,1u,__ATOMIC_RELEASE); area->audio.halt(); }
+}
+// Only the launcher of a new run clears the previous run's stop request.
+static inline void prepareStart() { __atomic_store_n(&area->stop,0u,__ATOMIC_RELEASE); }
 static inline unsigned theme() { return area ? __atomic_load_n(&area->theme,__ATOMIC_ACQUIRE) : 0; }
 static inline unsigned epoch() { return area ? __atomic_load_n(&area->mainEpoch,__ATOMIC_ACQUIRE) : 0; }
 // The low two bits identify the video layout; the upper bits distinguish rapid round trips.

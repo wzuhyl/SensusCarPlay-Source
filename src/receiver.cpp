@@ -112,7 +112,6 @@ static void stoppingStatus(bool delayed) {
 }
 static void drainAudio() {
     shared::area->audio.halt();
-    shared::area->stop=1;
     shared::hush();
     const unsigned beganWait=GetTickCount();
     bool told=false;
@@ -144,6 +143,10 @@ static int work(bool byRadio) {
         }
         return 1;
     }
+    const bool mapped=shared::open();
+    // For a host launch the UI has already cleared the old stop request,
+    // before spawning us. A radio launch prepares its own new run here.
+    if(mapped && byRadio) shared::prepareStart();
     ihu_log_end();
     path(file,base,L"odbiornik.txt");
     // The reports of the last three runs stay, or the next start would wipe out what went wrong.
@@ -154,7 +157,7 @@ static int work(bool byRadio) {
       DeleteFileW(file); }
     ihu_log_to_file(file);
     begun=GetTickCount();
-    ihu_log(L"[receiver] " APP_PREFIX_W L" 1.0.34-beta-cn%s, %u s after the radio",byRadio ? L", started by the radio" : L"",begun/1000);
+    ihu_log(L"[receiver] " APP_PREFIX_W L" 1.0.34-vocarplay-beta1%s, %u s after the radio",byRadio ? L", started by the radio" : L"",begun/1000);
     static const wchar_t *const reports[]={L"odbiornik.txt",L"odbiornik-1.txt",L"odbiornik-2.txt",L"odbiornik-3.txt"};
     live::begin(base,reports,4,0);
     source::repair(base);                                 // a wireless test cut short may have left the car's internet switched; put it back
@@ -162,39 +165,67 @@ static int work(bool byRadio) {
     const bool old=boot::update();
     unsigned looked=begun,nowAt=0;
     status.magic=Magic; status.run=begun; status.step=StepStart;
-    if(!shared::open()) status.problem=5;
+    bool startCancelled=false,doorsOpened=false;
+    if(!mapped) status.problem=5;
     else {
         // A previous receiver can have died with the host still playing.
         // Close audio admission before replacing its shared stream state.
+        shared::area->status=status;
         drainAudio();
         shared::clear(); shared::hush();
         shared::area->wantMain=shared::area->calls=shared::area->source=shared::area->routed=shared::area->routeKnown=shared::area->asked=shared::area->opened=shared::area->reloaded=0;
-        while(!shared::area->audio.resume()) drainAudio();
-        __atomic_store_n(&shared::area->stop,0u,__ATOMIC_RELEASE);
-        status.step=StepStart; shared::area->status=status; sock::four=shared::area->air.on!=0;
+        while(!shared::stopRequested() && !ending && !shared::area->audio.resume()) drainAudio();
+        startCancelled=shared::stopRequested() || ending;
+        if(startCancelled) shared::requestStop();
+        status.step=startCancelled ? StepStopping : StepStart;
+        shared::area->status=status; sock::four=shared::area->air.on!=0;
     }
     if(sock::four) ihu_log(L"[receiver] without a cable");
-    if(status.problem) ;
+    if(status.problem || startCancelled) ;
     else if(!sock::start()) status.problem=1;
     else if(!pairing::begin() || !selfTest()) status.problem=2;
     else {
         // The radio has only just started: what it does not give yet is asked for again.
-        bool open=session::openDoors();
-        for(int i=0;i<20 && !open && early() && !shared::area->stop && !ending;i++) { Sleep(3000); open=session::openDoors(); }
-        if(!open) status.problem=3;
+        if(!shared::stopRequested() && !ending) doorsOpened=session::openDoors();
+        for(int i=0;i<20 && !doorsOpened && early() && !shared::stopRequested() && !ending;i++) {
+            Sleep(3000);
+            if(!shared::stopRequested() && !ending) doorsOpened=session::openDoors();
+        }
+        if(!doorsOpened && !shared::stopRequested() && !ending) status.problem=3;
     }
-    plane::begin(base);
-    cluster::home=base;
-    release::begin(base);
-    fourth::begin(base); reopen::opens=fourth::opened; reopen::reload=fourth::reload; present::fourthTile=fourth::step; present::mediaTile=&fourth::media; present::ourNumber=&fourth::mine; present::list=[](bool here,unsigned window,bool seen) { field::step(); choice::step(here,window,seen); }; wheel::also=choice::listen; choice::begin(base);
-    HANDLE thread[4]={};
-    if(!status.problem) {
+    startCancelled|=mapped && (shared::stopRequested() || ending);
+    if(!startCancelled) {
+        plane::begin(base);
+        cluster::home=base;
+        release::begin(base);
+        fourth::begin(base); reopen::opens=fourth::opened; reopen::reload=fourth::reload; present::fourthTile=fourth::step; present::mediaTile=&fourth::media; present::ourNumber=&fourth::mine; present::list=[](bool here,unsigned window,bool seen) { field::step(); choice::step(here,window,seen); }; wheel::also=choice::listen; choice::begin(base);
+    }
+    startCancelled|=mapped && (shared::stopRequested() || ending);
+    if(!status.problem && !startCancelled) {
         const u8 *at=0;
         pairing::certificate(at);
-        unsigned e=openWall();
-        for(int i=0;i<20 && e && !wall::engine && early() && !shared::area->stop && !ending;i++) { ihu_log(L"[receiver] the firewall is not there yet: %x",e); Sleep(3000); e=openWall(); }
-        status.wall=e ? e : 1;
-        night::prime(base);
+        if(!shared::stopRequested() && !ending) {
+            unsigned e=openWall();
+            for(int i=0;i<20 && e && !wall::engine && early() && !shared::stopRequested() && !ending;i++) {
+                ihu_log(L"[receiver] the firewall is not there yet: %x",e); Sleep(3000);
+                if(!shared::stopRequested() && !ending) e=openWall();
+            }
+            status.wall=e ? e : 1;
+        }
+        if(!shared::stopRequested() && !ending) night::prime(base);
+        startCancelled=shared::stopRequested() || ending;
+    }
+    if(startCancelled || status.problem) {
+        shared::requestStop();
+        if(doorsOpened) session::closeDoors();
+        wall::close();
+        if(startCancelled) {
+            stoppingStatus(false);
+            ihu_log(L"[receiver] stopped before starting the session workers");
+        }
+    }
+    HANDLE thread[4]={};
+    if(!status.problem && !startCancelled) {
         session::begin(status,boot::there(boot::in(base,L"tile-video")));
         hw::source={mapOver,mapPaused,mapPeek,mapPop,mapWant,nullptr,session::mapEpoch};
         finder::status=&status; finder::door=session::port[session::Control];
@@ -210,7 +241,7 @@ static int work(bool byRadio) {
         for(int i=0;i<4;i++) if(!(thread[i]=CreateThread(0,0,!i && sock::four ? call::run : work[i],0,0,0))) ihu_log(L"[receiver] no thread %d, error %u",i,GetLastError());
         HANDLE way=CreateThread(0,0,route::run,0,0,0),listen=CreateThread(0,0,wheel::run,0,0,0),told=CreateThread(0,0,present::run,0,0,0);
         bool had=false; unsigned goneAt=0;            // a live session was seen, and when the phone went
-        while(!shared::area->stop && !ending) {
+        while(!shared::stopRequested() && !ending) {
             if(GetTickCount()-looked>1000) {
                 looked=GetTickCount();
                 // Never while CarPlay is on: Homebrew may bring an update while somebody drives.
@@ -245,11 +276,11 @@ static int work(bool byRadio) {
             if(status.now) { had=true; goneAt=0; }
             else if(had) {
                 if(!goneAt) goneAt=t|1;
-                else if(t-goneAt>60000) { ihu_log(L"[receiver] the phone has gone for a minute: stopping"); shared::area->stop=1; }
+                else if(t-goneAt>60000) { ihu_log(L"[receiver] the phone has gone for a minute: stopping"); shared::requestStop(); }
             }
         }
         if(!leave) ihu_log(L"[receiver] stopped by the %s",ending ? L"radio" : L"app");
-        shared::area->audio.halt(); shared::area->stop=1;
+        shared::requestStop();
         finder::stop=call::stop=over=1; route::over=1; quiet::wanted=quiet::shown=0; wheel::over=present::over=1; present::wanted=0;
         plane::stop=1;
         if(!dim::finished) dim::finished=1;
@@ -336,7 +367,7 @@ extern "C" int ihu_main(void) {
     if(service::byRadio()) service::run(); else { ihu_log(L"[service] not the words that were expected: nothing is reported"); service::state=2; }
     // The radio has ended its Qt service (the car is going off): stop the receiver with it.
     ending=1;
-    if(may && shared::area) { shared::area->serving=0; shared::area->stop=1; }
+    if(may && shared::area) { shared::area->serving=0; shared::requestStop(); }
     ihu_log(L"[service] the radio has ended the service: the receiver goes");
     worker::join(thread[0],L"receiver service");
     worker::join(thread[1],L"service monitor");

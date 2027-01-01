@@ -23,7 +23,7 @@
 > [!CAUTION]
 > **安装非官方软件可能永久损坏车机。** 本软件按原样提供，不附带任何担保，使用风险自负，作者不对任何损坏负责。
 >
-> 目前主要在**一台车**上验证：2022 款沃尔沃 S60（IHU 3.2、12.3 英寸仪表盘）。这是 alpha 版本，代码大部分由 AI 生成。请在停车状态测试。
+> 原工程主要在 2022 款沃尔沃 S60（IHU 3.2、12.3 英寸仪表盘）上验证。VoCarplay 首个测试版已完成本机回归与安装包校验，实车验证待完成。请在停车状态测试。
 
 > [!IMPORTANT]
 > **与沃尔沃、Apple、Google 无关。** 仓库中不包含任何车机固件、CarPlay 实现、密钥或证书。iPhone 由车机内置的认证芯片应答，所以只能在车里工作。让原车 CarPlay 安静的部分只对它所适配的 `DiPO.exe` 生效，其余情况保持原样并在报告中说明。
@@ -69,15 +69,13 @@ VoCarplay 推荐通过 Homebrew 应用商店安装和更新。如果车机应用
 
 > Homebrew 由 [aaayd/SPAppstore](https://github.com/aaayd/SPAppstore) 发布。已有 Homebrew 的车机也可以直接在 Homebrew 内更新。
 
-### 方式一：Homebrew 应用商店（推荐）
+### 方式一：Homebrew 应用商店
 
-VoCarplay 目前为开发分支。[spappstore.json](spappstore.json) 暂无可发布的 VoCarplay 安装包；[packages/](packages/) 内的旧包属于原项目的历史版本。
+本次 VoCarplay 实车测试版采用 GitHub Releases 中的 U 盘部署包，安装步骤见下文。商店索引 [spappstore.json](spappstore.json) 目前保留项目元信息。
 
-发布独立安装包后，可在车机的 **Homebrew → Repositories → Add repository** 输入本 fork 的开发分支地址 `wzuhyl/SensusCarPlay-Source@feature/cn-1.0.34-nav-audio-cluster`，随后在 Apps 页安装包 ID 为 `0x000000EB` 的 VoCarplay。
+### 方式二：U 盘手动安装（本次测试版推荐）
 
-### 方式二：U 盘手动安装（VBF）
-
-部署包需由本分支的 `out/package` 构建，并以 `VoCarplay_v<版本>.vbf` 命名，参见 [构建与打包](docs/building.md)。发布后可使用 **Homebrew → Repositories → Install from USB** 安装。Homebrew 会读取 VBF 的应用清单并处理安装记录。
+从 [VoCarplay 测试版 Release](https://github.com/wzuhyl/SensusCarPlay-Source/releases/tag/v1.0.34-vocarplay-beta1) 下载 `VoCarplay_v1.0.34-vocarplay-beta1.vbf`，放到 FAT32 U 盘的一个子文件夹。在车机停车状态下打开 **Homebrew → Repositories → Install from USB**，选择该文件并核对应用名 VoCarplay 和版本 `1.0.34-vocarplay-beta1` 后安装。Homebrew 会读取 VBF 的应用清单并处理安装记录。
 
 ### 已安装的其他 CarPlay
 
@@ -89,7 +87,7 @@ VoCarplay 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，首�
 
 ### 版本号
 
-* 应用版本：`app.conf` 的 `Version` / `VersionName`（当前 `78` / `1.0.34-beta-cn`）；`31667039` 部署型 VBF 外壳的 CN 历史字母为 `DO`，台账位于 `tools/vbf-version.conf`。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
+* 应用版本：`app.conf` 的 `Version` / `VersionName`（当前 `79` / `1.0.34-vocarplay-beta1`）；`31667039` 部署型 VBF 外壳字母为 `DQ`，台账位于 `tools/vbf-version.conf`。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
 * 冷启动封装外壳版本字母：1.0.16 起不再提供新的冷启动封装（最后为 1.0.15 的 `ZZ`，外壳字母已用尽）；台账同样见 [docs/versioning.md](docs/versioning.md)。
 * 本 fork 固定使用 `0x000000EB`，其应用身份和数据目录独立于 CN 的 `0x000000EA` 与上游的 `0x000000E9`。
 
@@ -98,7 +96,7 @@ VoCarplay 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，首�
 1. 插上数据线，打开 VoCarplay（或启动后自动连接）。首次连接按提示在 iPhone 上解锁并允许 CarPlay。
 2. 应用启动后会自动开始有线连接；如果没连上，点 **连接 CarPlay**，然后解锁 iPhone 并插线。
 3. 回到桌面时磁贴显示状态卡片；实时投屏时磁贴只保留小图标标题条和状态提示，点标题栏或卡片可回到全屏。车机 Home 键只会最小化到磁贴，不会自动抢回全屏；投屏中点击 iPhone 上的车辆/App 图标会打开应用主页，点「返回 CarPlay」回到投屏。
-4. 拔掉数据线约 2 秒内会判定断开并显示「已断开 / 等待重连」，重新插好并解锁 iPhone 会自动恢复；也可以点 **重新连接**。接收器停止时会先发布断开状态并限时收尾，旧接收器未退出时新连接不会直接报错。
+4. 拔掉数据线约 2 秒内会判定断开并显示「已断开 / 等待重连」，重新插好并解锁 iPhone 会自动恢复；也可以点 **重新连接**。接收器停止时会先发布恢复状态，等待原车资源完成归还后允许重新连接。
 5. 点击底部 **保存日志到 U 盘** 会把运行报告（`odbiornik.txt`、`view.log` 等）写到 U 盘；**清除数据** 会删除应用保存的全部数据，包括已配对手机的密钥。
 6. 停止：点 **断开连接 / 停止**，iPhone 重新插拔一次，车机自带 CarPlay 即恢复；如果不行，重启车机。
 

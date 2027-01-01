@@ -272,7 +272,7 @@ public:
     auto &b=shared::area->blue;
     if(blue!=1) { if(blue || !b.beat || b.done) return; blue=1; blueAt=GetTickCount(); }      // one that an earlier window has started
     if(b.beat!=blueBeat) { blueBeat=b.beat; blueAt=GetTickCount(); }
-    if(__atomic_load_n(&b.done,__ATOMIC_ACQUIRE)) blue=2; else if(GetTickCount()-blueAt>15000) { blue=3; shared::area->stop=1; }
+    if(__atomic_load_n(&b.done,__ATOMIC_ACQUIRE)) blue=2; else if(GetTickCount()-blueAt>15000) { blue=3; shared::requestStop(); }
     if(blue==1 && running>1) b.stop=1;
     set("hotspot",(int)b.hotspot); set("knocks",(int)b.knocks); set("far",(int)b.far);
     set("blueStep",(int)b.step); set("blueError",(int)b.error); set("blue",blue);
@@ -467,12 +467,12 @@ public:
         changedAt=now; state(1); return;
       }
       if(r!=runlock::Ready || b!=runlock::Ready) {
-        if(r==runlock::LocalBusy) shared::area->stop=1;
+        if(r==runlock::LocalBusy) shared::requestStop();
         if(b==runlock::LocalBusy) shared::area->blue.stop=1;
         pendingConnect.request(now,air,100);
         return;
       }
-      shared::area->audio.halt(); shared::area->stop=1;
+      shared::area->audio.halt();
       shared::hush();
       if(!shared::audioQuiescent()) { pendingConnect.request(now,air,100); return; }
       leftAlone=false;
@@ -481,6 +481,7 @@ public:
       shared::area->status=check::Status{};
       memset(&shared::area->blue,0,sizeof shared::area->blue); memset(&shared::area->air,0,sizeof shared::area->air); blueBeat=0;
       shared::area->air.on=air;
+      shared::prepareStart();
       seen=check::Status{};
       fullSeen=shared::area->wantFull; homeSeen=shared::area->wentHome;
       publish();
@@ -495,7 +496,7 @@ public:
     set("blueStep",0); set("blueError",0); set("hotspot",0); set("knocks",0); set("far",0);
     wsprintfW(path,L"%s" APP_BLUETOOTH_EXE_W,g_dir);
     if(ihu_spawn(path,0)) { blue=1; blueAt=GetTickCount(); }
-    else { ihu_log(L"[host] the wireless test did not start, error %u",GetLastError()); blue=3; shared::area->stop=1; }
+    else { ihu_log(L"[host] the wireless test did not start, error %u",GetLastError()); blue=3; shared::requestStop(); }
     set("blue",blue);
   }
   void onProbe(int what) {
@@ -599,7 +600,7 @@ if(what==22) {
     }
     if(what==3) {
       wiredAfterBlue=false; pendingConnect.clear();
-      if(shared::area) { shared::area->stop=1; shared::area->status.now=0; }
+      if(shared::area) { shared::requestStop(); shared::area->status.now=0; }
       return;
     }
     if(what==5) {
@@ -609,7 +610,7 @@ if(what==22) {
     if(what==1 && blue==1) {
       // Use the cable without waiting for the wireless test to end by hand: stop it, connect once it is over.
       wiredAfterBlue=true;
-      if(shared::area) { shared::area->blue.stop=1; shared::area->stop=1; }
+      if(shared::area) { shared::area->blue.stop=1; shared::requestStop(); }
       ihu_log(L"[host] the wireless test is stopped: connecting by cable once it is over");
       return;
     }
@@ -637,7 +638,7 @@ if(what==22) {
       // or the second one would only fail on its mutex and say so as an error.
       if(shared::area && shared::area->status.now) return;
       pendingConnect.request(GetTickCount(),what==5,50);
-      if(shared::area) shared::area->stop=1;
+      shared::requestStop();
       ihu_log(L"[host] reconnecting: stopping the old receiver first");
       return;
     }

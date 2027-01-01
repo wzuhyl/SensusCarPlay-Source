@@ -1,6 +1,6 @@
 # VoCarplay
 
-An independent CarPlay receiver for Volvo Sensus IHU 3.2 with CarPlay on the centre screen and a separate map on the driver display. Package 0x000000EB can be installed alongside the original CN 0x000000EA and upstream 0x000000E9. Use one receiver at a time and stop the other app's autostart and connection before switching. This is an unofficial project. The development branch has no published VoCarplay package yet.
+An independent CarPlay receiver for Volvo Sensus IHU 3.2 with CarPlay on the centre screen and a separate map on the driver display. Package 0x000000EB can be installed alongside the original CN 0x000000EA and upstream 0x000000E9. Use one receiver at a time and stop the other app's autostart and connection before switching. This is an unofficial project. The first VoCarplay beta is distributed as a Homebrew USB-install VBF on [GitHub Releases](https://github.com/wzuhyl/SensusCarPlay-Source/releases/tag/v1.0.34-vocarplay-beta1).
 
 Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
 
@@ -18,7 +18,16 @@ This fork also isolates microphone capture across sessions, stops capture after 
 
 这只是绕行办法，不一定每台车都有效。如果无效，请带上车型与年份、IHU 版本、iOS 版本，以及 **工程模式 → 保存日志到 U 盘** 的日志报告到 [本 fork](https://github.com/wzuhyl/SensusCarPlay-Source) 反馈。
 
-The release notes below describe the original CN version history.
+## 1.0.34-vocarplay-beta1 — First on-car test build of VoCarplay
+
+Pre-release for Volvo Sensus IHU 3.2 and the Homebrew USB installer. App version 79, package ID `0x000000EB`, deployment part `31667039` version `DQ`.
+
+- Based on CN 1.0.34, with the independent VoCarplay name and icon, instrument layout, V62 area filtering, day/night synchronization, smooth tile/full-screen transitions and EGLImage video support.
+- Checks instrument video traffic and new rendered pictures independently. Waits for driver display, audio and microphone recovery, with retry on refused resource releases. Keeps receiver and wireless interlocks until their workers finish.
+- Preserves a stop requested while the receiver is starting or draining audio. Ordinary stop exports application reports and the screen-program copy action remains available in engineering mode.
+- Parked-car verification is pending, including AMap arrows, arrival time, zoom and navigation audio.
+
+The following notes describe the original CN version history.
 
 ## 1.0.34-beta-cn — Test build: car navigation audio restored, audio stability fixes and disconnect handling
 

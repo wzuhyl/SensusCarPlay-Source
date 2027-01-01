@@ -35,6 +35,7 @@ static bool openDoors() {
     }
     return false;
 }
+static void closeDoors() { for(S &s:door) { sock::close(s); s=None; } }
 // ---- the clock: seconds since 1900 and a fraction, moved to the phone's
 static struct { Big offset,asked; bool set; S out; Address phone; unsigned last; } clock_;
 static Big now() {
@@ -1501,5 +1502,5 @@ static void step(unsigned ms) {
         }
     }
 }
-static void finish() { for(Line &l:lines) if(l.line!=None) l.end(); endSession(); for(S &s:door) { sock::close(s); s=None; } }
+static void finish() { for(Line &l:lines) if(l.line!=None) l.end(); endSession(); closeDoors(); }
 }

@@ -46,7 +46,7 @@ static bool findOwner() {
 }
 static DWORD device(int type) { DWORD d=~0u; const int ok=deviceId(media,type,&d)&255; ihu_log(L"[sound] device of type %d: %d %d",type,ok,(int)d); return ok ? d : ~0u; }
 static bool wait(volatile int &what,unsigned ms) { for(unsigned i=0;i<ms/25 && !what;i++) Sleep(25); return what!=0; }
-static bool stopping() { return area->audio.stopped() || __atomic_load_n(&area->stop,__ATOMIC_ACQUIRE); }
+static bool stopping() { return area->audio.stopped() || shared::stopRequested(); }
 static bool sessionGone() {
     return stopping() || (area->status.magic==check::Magic && area->status.live && !area->status.now &&
         !__atomic_load_n(&area->sound[0].on,__ATOMIC_ACQUIRE) && !__atomic_load_n(&area->sound[1].on,__ATOMIC_ACQUIRE));
@@ -898,7 +898,7 @@ static void look() {
 }
 static bool ask() {
     look();
-    if(!usable() || area->audio.stopped() || area->stop) return false;
+    if(!usable() || stopping()) return false;
     const int state=__atomic_load_n(&held,__ATOMIC_ACQUIRE);
     if(state==Holding) return true;
     if(state==Returning || __atomic_load_n(&area->guidanceBorrowed,__ATOMIC_ACQUIRE) || !lent::available()) return false;
@@ -1001,7 +1001,7 @@ static DWORD navWorker(void*) {
     for(;;) {
         Sleep(20);
         navsource::reap();
-        if(area->audio.stopped() || area->stop) continue;
+        if(stopping()) continue;
         if(!navSplit.claim()) continue;
         const int r=__atomic_load_n(&route,__ATOMIC_ACQUIRE);
         bool split=!blocked();

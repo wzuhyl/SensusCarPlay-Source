@@ -1,6 +1,6 @@
 # 实车验证状态
 
-> 本文档由 [README](../README.md) 迁出，逐项记录各功能在实车上的验证情况（截至 1.0.34-beta-cn）。
+> 本文档由 [README](../README.md) 迁出，逐项记录原项目截至 CN 1.0.34-beta-cn 的实车验证情况。VoCarplay 1.0.34-vocarplay-beta1 已完成本机回归与安装包校验，实际车机验证待完成。
 > 已知限制与后续计划见 [known-issues.md](known-issues.md)；版本改动见 [changelog.md](changelog.md)。
 
 ## 实车情况
