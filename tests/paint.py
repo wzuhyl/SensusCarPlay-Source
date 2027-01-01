@@ -10,6 +10,15 @@ block = re.sub(r'(?m)^\s*//.*$', '', block)
 parts = [''.join(re.findall(r'"([^"]*)"', p)) for p in re.split(r'(?<="),\s*\n', block)]
 parts = [p.encode().decode('unicode_escape') for p in parts]; mediump = 'precision highp float;'
 assert len(parts) == 2 and 'attribute vec2 p;' in parts[0] and mediump in parts[1]
+# ES 2 fragment highp is optional. Check both branches before adapting the GLSL
+# to desktop OpenGL, where the precision qualifiers are stripped.
+for qualifier, branch in (('highp', 1), ('mediump', 2)):
+    vertex, fragment = [re.sub(r'#ifdef.*?\n(.*?)\n#else\n(.*?)\n#endif', lambda m: m.group(branch), p, flags=re.S) for p in parts]
+    assert re.search(r'precision '+qualifier+r' float;', fragment)
+    for shader in (vertex, fragment):
+        assert re.findall(r'varying (\w+) vec2 uv,at;', shader) == [qualifier]
+    if branch == 2:
+        assert not re.search(r'\bhighp\b', fragment)
 parts = [re.sub(r'#ifdef.*?\n(.*?)\n#else.*?#endif', r'\1', p, flags=re.S).replace(mediump, '').replace('highp ', '') for p in parts]      # this computer's OpenGL does not know it
 app = QGuiApplication(sys.argv); surface = QOffscreenSurface(); surface.create(); gl = QOpenGLContext(); assert gl.create() and gl.makeCurrent(surface)
 f = gl.functions(); program = QOpenGLShaderProgram()

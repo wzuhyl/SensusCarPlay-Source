@@ -50,29 +50,57 @@ int main() {
     quiet::readOf=rd; quiet::writeOf=wr; quiet::openOf=[](DWORD,BOOL,DWORD) { return (HANDLE)61; }; quiet::snapshot=[](DWORD,DWORD) { return (HANDLE)2; }; quiet::done=[](HANDLE) { return 1; };
     quiet::first=[](HANDLE,void *v) { auto &p=*(programs::Process*)v; wcscpy(p.exe,L"HMIManager.exe"); p.id=62; return 1; }; quiet::next=[](HANDLE,void*) { return 0; }; fourth::hmi=(HANDLE)61;
     for(unsigned unit:{2u,4u,1u}) {
-        build(unit); heard=true; at=ours=made=lookAt=0; writes=0; app(0)=1; app(1)=0x63; app(2)=9;
+        build(unit); heard=true; list.at=ours=made=lookAt=0; writes=0; app(0)=1; app(1)=0x63; app(2)=9;
         run(4000,true,1); assert(app(1)==0x61 && ours==2 && writes==1 && app(0)==1 && app(2)==9);
         // Made anew by the HMI, at another line; and at the end it is the radio's again, at once
         app(1)=9; app(3)=0x63; run(300,true,1); assert(app(3)==0x61 && ours==8 && app(1)==9); step(false,0,false); assert(app(3)==0x63 && !ours); const int w=writes; app(1)=0x61; run(9000,false,0); assert(writes==w); app(1)=9;
         // The program dies: the radio's at once, and nothing of ours follows. Not for what a library catches itself
-        { const bool h=heard,k=noted; begin(L""); heard=h; noted=k; app(3)=0x63; at=made=lookAt=0; run(300,true,1); assert(app(3)==0x61); unsigned code=0xe06d7363; void *p[2]={&code,0}; assert(crashed); crashed(p); assert(app(3)==0x61 && ours); code=0xc0000005; crashed(p); assert(app(3)==0x63 && !ours); run(3000,true,1); assert(app(3)==0x63); dead=false; }
+        { const bool h=heard,k=noted; begin(L""); heard=h; noted=k; app(3)=0x63; list.at=made=lookAt=0; run(300,true,1); assert(app(3)==0x61); unsigned code=0; void *p[2]={&code,0}; assert(crashed); for(unsigned benign:{0xe06d7363u,0x80000001u,0x80000003u,0x80000004u}) { code=benign; crashed(p); assert(app(3)==0x61 && ours); } code=0xc0000005; crashed(p); assert(app(3)==0x63 && !ours); run(3000,true,1); assert(app(3)==0x63); dead=false; }
         // Left so by a bad end: put right at the next start
-        app(3)=0x61; at=made=lookAt=0; step(false,0,false); assert(app(3)==0x63 && !ours);
+        app(3)=0x61; list.at=made=lookAt=0; step(false,0,false); assert(app(3)==0x63 && !ours);
     }
+    // The HMI may regenerate a row or the whole table between the last poll and a crash.
+    // Restore only our unchanged marker; a reused handle, a changed column plan or a partial update
+    // is recovered on the next start, when the current source table can be found again.
+    for(unsigned how=0;how<5;how++) {
+        build(2); list.at=ours=made=lookAt=0; heard=true;
+        app(1)=app(3)=0x63;
+        run(300,true,1); assert(ours==10 && app(1)==0x61 && app(3)==0x61);
+        const int before=writes;
+        if(how==0) app(1)=9;
+        if(how==1) mem[Db+0xc]=0x30000000;
+        if(how==2) mem[Plan+12]=0x21144000; // a different appid column width
+        if(how==3) { fourth::drop(); assert(fourth::find()); } // same handle value, new process
+        if(how==4) changing=true;
+        unsigned code=0xc0000005; void *exception[2]={&code,0};
+        crashed(exception);
+        if(how==0) assert(app(1)==9 && app(3)==0x63 && writes==before+1);
+        else assert(app(1)==0x61 && app(3)==0x61 && writes==before);
+        const int after=writes;
+        crashed(exception); assert(writes==after);
+        dead=changing=false;
+    }
+    // A live poll must also reject an in-place schema change before writing a row.
+    build(2); list.at=ours=made=lookAt=0; heard=true; app(1)=0x63;
+    run(300,true,1); assert(ours==2 && app(1)==0x61);
+    const int beforePlan=writes;
+    mem[Plan+12]=0x21144000; app(4)=0x63;
+    run(300,true,1);
+    assert(!ours && writes==beforePlan && app(4)==0x63 && app(1)==0x61);
     // Not as we know it: left alone. As soon as it is there it is taken
-    for(int how=0;how<10;how++) { build(2); at=ours=lookAt=0; writes=0; may=true; app(1)=0x63;
+    for(int how=0;how<10;how++) { build(2); list.at=ours=lookAt=0; writes=0; may=true; app(1)=0x63;
         if(how==0) mem[choice::Manager]=0; if(how==1) mem[Db]=0x42180b0c; if(how==2) mem[Db+0x38]=0; if(how==3) mem[Db+0x18]=0; if(how==4) mem[Plan+12]=0x21120000; if(how==5) text(Names+4*64,"appix"); if(how==6) mem.erase(Data+0x18); if(how==7) may=false; if(how==8) mem[0x501104]=mem[0x501004]=0x501000,mem[0x501120]=0x502000;
         if(how==9) mem[0x200000]=fourth::Kind+4;
         run(7000,true,1); assert(fourth::never==(how==9)); fourth::never=false; assert(!ours && !writes && (how==6 || app(1)==0x63)); }
     // Empty lines may hold anything; the number may be a small one that shares its word; few lines, or wide ones
-    fourth::hmi=(HANDLE)61; may=true; build(2); app(1)=0x63; app(5)=~0u; at=lookAt=0; run(300,true,1); assert(ours==2 && app(5)==~0u);
-    build(2); mem[Plan+12]=0x21144000; app(1)=0x630064; at=lookAt=0; run(300,true,1); assert(ours==2 && app(1)==0x610064); step(false,0,false); assert(app(1)==0x630064);
-    build(2); mem[Plan+12]=0x21155000; app(1)=0x63640000; at=lookAt=0; run(300,true,1); assert(ours==2 && app(1)==0x61640000);
-    build(2); mem[Db+0x18]=8; app(1)=0x63; app(9)=0x63; at=lookAt=0; run(300,true,1); assert(ours==2 && app(9)==0x63);
+    fourth::hmi=(HANDLE)61; may=true; build(2); app(1)=0x63; app(5)=~0u; list.at=lookAt=0; run(300,true,1); assert(ours==2 && app(5)==~0u);
+    build(2); mem[Plan+12]=0x21144000; app(1)=0x630064; list.at=lookAt=0; run(300,true,1); assert(ours==2 && app(1)==0x610064); step(false,0,false); assert(app(1)==0x630064);
+    build(2); mem[Plan+12]=0x21155000; app(1)=0x63640000; list.at=lookAt=0; run(300,true,1); assert(ours==2 && app(1)==0x61640000);
+    build(2); mem[Db+0x18]=8; app(1)=0x63; app(9)=0x63; list.at=lookAt=0; run(300,true,1); assert(ours==2 && app(9)==0x63);
     // The table goes: nothing more is written there, and it is found again
     { const int w=writes; mem[Db+0xc]=0x30000000; run(300,true,1); assert(!ours && writes==w); mem[Db+0xc]=Data; run(4000,true,1); assert(ours==2); }
     // Not before a choice was heard once; that is kept
-    file_=false; heard=noted=false; build(2); app(1)=0x63; lookAt=at=0; run(5000,true,1); assert(!ours && app(1)==0x63 && !file_); heard=true; run(300,true,1); assert(ours==2 && file_); heard=noted=false; begin(L""); assert(heard && noted);
+    file_=false; heard=noted=false; build(2); app(1)=0x63; lookAt=list.at=0; run(5000,true,1); assert(!ours && app(1)==0x63 && !file_); heard=true; run(300,true,1); assert(ours==2 && file_); heard=noted=false; begin(L""); assert(heard && noted);
     // What stands there at the first look is old. Then a choice of ours, seen at each word, and once only, also when the HMI has taken it
     listen(true); __atomic_store_n(&tiles::queue,q,__ATOMIC_RELEASE); unsigned &p=shared::pressed; const unsigned f=reopen::full; auto look=[] { for(int i=0;i<700;i++) { ++clock_; listen(true); } };
     tell(0x1f,2,1); listen(true); assert(!p); drain(); look(); assert(!p);

@@ -36,7 +36,7 @@ struct Rect { int x,y,w,h; };
 // Exchange one NV12 picture. Only the centre screen may borrow an OMX buffer.
 struct Motion {
     enum : U { Width=960,Height=1024 };
-    U inputTag,outputTag;
+    U inputTag,outputTag,epoch;
     U vw,vh;                                              // changed only while nothing is drawn
     Counter active,takes,ready,decoded,drawn,skipped,sent;    // takes: somebody draws
     Counter available[2][32];
@@ -78,8 +78,9 @@ struct Motion {
 static Motion motion;
 // Where the pictures come from. peek: the next one or null; w and h when it says its size,
 // begin when the decoder is to start with it. want: a picture that needs no other, please.
-struct Source { bool (*over)(); bool (*paused)(); const Byte *(*peek)(U &n,U &w,U &h,bool begin); void (*pop)(); void (*want)(); void (*clearImages)()=nullptr; };
+struct Source { bool (*over)(); bool (*paused)(); const Byte *(*peek)(U &n,U &w,U &h,bool begin); void (*pop)(); void (*want)(); void (*clearImages)()=nullptr; U (*epoch)()=nullptr; };
 static Source source;
+static bool newStream() { return source.epoch && source.epoch()!=motion.epoch; }
 static U event(Component*,void*,U type,U a,U b,void*) {
     if(type==0 && a==0) state.put(b);
     if(type==1) fault.put(a);
@@ -102,7 +103,7 @@ static U play(Component *c,U port[][24]) {
     // One picture may be drawn, one held here and one still being decoded.
     const bool borrow=source.clearImages && port[1][4]>=3;
     Buffer *held=0,*lent=0;
-    while(!source.over() && !source.paused()) {
+    while(!source.over() && !source.paused() && !newStream()) {
         if(fault.get()) return fault.get();
         U err;
         if(!source.clearImages && !motion.takes.get()) motion.ready.put(0);
@@ -147,6 +148,7 @@ static U play(Component *c,U port[][24]) {
         }
         U size=0,w=0,h=0;
         const Byte *unit=source.peek(size,w,h,false);
+        if(newStream()) return 0;
         if(unit && !at && w && (w!=motion.vw || h!=motion.vh)) {
             if(source.clearImages && (motion.outputTag&3) && (motion.inputTag&3) && motion.inputTag!=motion.outputTag) {
                 // Some phones resize the coded picture too. Give the renderer a chance
@@ -262,21 +264,25 @@ static DWORD run(void*) {
     U failures=0,code=0;
     while(!source.over() && failures<3) {
         if(source.paused()) { motion.handoff.put(0); Sleep(20); continue; }
+        const U epoch=source.epoch ? source.epoch() : 0;
         U n=0,w=0,h=0;
         const Byte *unit=source.peek(n,w,h,true);
+        if(source.epoch && epoch!=source.epoch()) continue;
         if(!unit || !w) { if(unit) source.pop(); source.want(); Sleep(4); continue; }
         if(w<16 || h<16 || w>Motion::Width || h>Motion::Height || (w|h)&1) { ihu_log(L"[decoder] size %u x %u is not for us",w,h); code=139; break; }
         // Whoever still reads the last picture is done well within this time.
         for(U i=0;i<20 && motion.takes.get() && motion.ready.get();i++) Sleep(10);
         motion.ready.put(0);
-        motion.vw=w; motion.vh=h;
+        motion.vw=w; motion.vh=h; motion.epoch=epoch;
         const U before=motion.decoded.get();
         ihu_log(L"[decoder] starts, %u x %u",w,h);
         code=attempt();
         motion.active.put(0);
-        if(code) motion.handoff.put(0);
+        const bool replaced=newStream();
+        if(code || replaced) motion.handoff.put(0);
         ihu_log(L"[decoder] ends, code %x, phase %u, in %u out %u, left out %u",code,phase.get(),motion.sent.get(),motion.decoded.get(),motion.skipped.get());
         if(code==114) break;                              // it did not let go: hands off
+        if(replaced) { failures=0; continue; }
         if(motion.decoded.get()!=before) failures=0; else if(!source.over() && !source.paused()) ++failures;
         if(code && motion.decoded.get()!=before) { Sleep(300); }
     }

@@ -72,10 +72,13 @@ static volatile unsigned over;
 static bool mapOver() { return over; }
 static bool mapPaused() { return false; }
 static const u8 *mapPeek(unsigned &n,unsigned &w,unsigned &h,bool) {
-    const u8 *p=session::flow.peek(n);
-    if(!p) return 0;
-    if(projection::inspect(p,n).mask&projection::NalSps) { const auto s=projection::pictureSize(p,n); w=(unsigned)s.w; h=(unsigned)s.h; }
-    return p;
+    unsigned generation;
+    while(const u8 *p=session::flow.peek(n,&generation)) {
+        if(generation!=session::mapEpoch()) { session::flow.pop(); continue; }
+        if(projection::inspect(p,n).mask&projection::NalSps) { const auto s=projection::pictureSize(p,n); w=(unsigned)s.w; h=(unsigned)s.h; }
+        return p;
+    }
+    return 0;
 }
 static void mapPop() { session::flow.pop(); }
 static void mapWant() { session::wantMap=1; }
@@ -156,7 +159,7 @@ static int work(bool byRadio) {
         status.wall=e ? e : 1;
         night::prime(base);
         session::begin(status,boot::there(boot::in(base,L"tile-video")));
-        hw::source={mapOver,mapPaused,mapPeek,mapPop,mapWant};
+        hw::source={mapOver,mapPaused,mapPeek,mapPop,mapWant,nullptr,session::mapEpoch};
         finder::status=&status; finder::door=session::port[session::Control];
         DWORD (*const work[4])(void*)={finder::run,hw::run,dim::run,quiet::run};
         if(sock::four) {
@@ -190,7 +193,7 @@ static int work(bool byRadio) {
             if(session::carWanted) { session::carWanted=0; __atomic_store_n(&shared::area->wentHome,shared::area->wentHome+1,__ATOMIC_RELEASE); ihu_log(L"[control] the car's icon was touched: back to the app's page"); }
             shared::area->source=quiet::source;
             // Stop keeping the last map alive after its decoder has given up.
-            if(session::screen[1].line!=sock::None && !hw::ended.get()) dim::lastAt.put(session::heard);
+            if(session::screen[1].line!=sock::None && session::screen[1].count && !hw::ended.get()) dim::lastAt.put(session::heard);
             status.step=status.now ? StepLive : status.joined ? StepJoined : status.phone ? StepPhone : StepWait;
             status.ms=t-begun;
             status.decoded=hw::motion.decoded.get(); status.decoder=hw::ended.get(); status.drawn=dim::drawn; status.display=dim::code;
@@ -217,7 +220,7 @@ static int work(bool byRadio) {
         if(way) { const DWORD until=GetTickCount()+1200; while(left() && (int)(until-GetTickCount())>0 && WaitForSingleObject(way,50)) shared::area->source=quiet::source; CloseHandle(way); }
         if(listen) { const DWORD w=left(); WaitForSingleObject(listen,w>400?400:w); CloseHandle(listen); }
         if(told) { const DWORD w=left(); if(WaitForSingleObject(told,w>600?600:w)) ihu_log(L"[present] the radio does not answer"); CloseHandle(told); }
-        quiet::over=1;
+        __atomic_store_n(&quiet::over,1,__ATOMIC_RELEASE);
         // The display first: it is wiped before anything else goes.
         for(int i=3;i>=0;i--) if(thread[i]) {
             const DWORD w=left();

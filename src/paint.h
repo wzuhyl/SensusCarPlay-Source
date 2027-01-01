@@ -29,12 +29,26 @@ static U paint(bool show) {
     // Each layout owns its texture dimensions and valid rows, including across an OMX size change.
     struct Picture { U width,height,rows,tag; bool valid; };
     static Picture pictures[2];
+    static U streamEpoch;
     static int uCrop,uBend,uLast,uFade,uLuma,uChroma,uColor;
     static int uPImage,uPMode,uPExtent,uPCrop,uPBend;
     redraw.put(0);
     bool playing=motion.takes.get() && !broken.get() &&
         (motion.active.get() || (animate.get() && motion.handoff.get()));
-    if(!playing) blockTouch.put(0);
+    const U epoch=shared::epoch();
+    if(streamEpoch!=epoch) {
+        streamEpoch=epoch;
+        pictures[0].valid=pictures[1].valid=false;
+        animation={};
+        if(shared::area) __atomic_store_n(&shared::area->drawnEpoch,0u,__ATOMIC_RELEASE);
+    }
+    if(!playing) {
+        blockTouch.put(0);
+        if(shared::area) {
+            __atomic_store_n(&shared::area->drawnTag,0u,__ATOMIC_RELEASE);
+            __atomic_store_n(&shared::area->drawnEpoch,0u,__ATOMIC_RELEASE);
+        }
+    }
     if(!program && (!playing || !motion.ready.get())) return 0;
     static HANDLE lib=LoadLibraryW(L"libGLESv2.dll");
     if(!lib) return 120;
@@ -95,7 +109,7 @@ static U paint(bool show) {
         const char *src[]={
             "attribute vec2 p; \n#ifdef GL_FRAGMENT_PRECISION_HIGH\nvarying highp vec2 uv,at;\n#else\nvarying mediump vec2 uv,at;\n#endif\nuniform vec2 crop; void main(){gl_Position=vec4(p,0.,1.);at=p;uv=(p*vec2(.5,-.5)+.5)*crop;}",
             // The phone sends full range, BT.601.
-            "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float; varying highp vec2 uv,at;\n#else\nprecision mediump float; varying highp vec2 uv,at;\n#endif\n"
+            "\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float; varying highp vec2 uv,at;\n#else\nprecision mediump float; varying mediump vec2 uv,at;\n#endif\n"
             "uniform vec2 fade; uniform sampler2D luma,chroma; uniform vec3 bend; uniform vec4 last;"
             // last: the middle of the last point that is shown, of luma and of chroma. What lies behind it must not shine through
             // bend: half the width and height in radii of the corners, and one line of the screen in them; 0, 0, 1: not rounded
@@ -150,6 +164,7 @@ static U paint(bool show) {
     }
     const bool fresh=motion.claim(Motion::Fresh,Motion::Drawing);
     const bool upload=fresh || motion.claim(Motion::Retained,Motion::Drawing);
+    if(upload && motion.epoch!=epoch) { motion.ready.put(Motion::Empty); blockTouch.put(1); return 0; }
     if(!upload && !pictures[0].valid && !pictures[1].valid) return 0;
     const U vw=upload?motion.vw:0,vh=upload?motion.vh:0;
     const U texture=0xDE1, array=0x8892, unit=0x84C0;
@@ -184,6 +199,7 @@ static U paint(bool show) {
     BindBuffer(array,0); EnableVertexAttribArray(0);
     VertexAttribPointer(0,2,0x1406,0,0,corners);
     const bool draw=show && where.w>0 && where.h>0;
+    U shownTag=0; bool drawn=false;
     auto direct=[&]() -> bool {
         const auto &f=motion.frame;
         if(!packedProgram || motion.copyOnly.get()) return false;
@@ -261,12 +277,12 @@ static U paint(bool show) {
         DeleteTextures(1,&name);
         if(GetError() || !ok) {
             native::disable(L"import, pixel check or draw");
-            native::finishTrial(false);
+            native::finishTrial();
             for(int i=0;i<8 && GetError();i++) {}
             return false;
         }
-        if(native::trial==native::Trying && draw && image->checks) {
-            native::finishTrial(true);
+        if(native::trial==native::Trying && draw && native::verified()) {
+            native::finishTrial();
             if(motion.copyOnly.get()) return false;
             ihu_log(L"[video] EGLImage verified, stride %u rows %u order %d",pitch,f.rows,native::order);
         }
@@ -288,7 +304,10 @@ static U paint(bool show) {
         Enable(0xBE2);
         if(mix) mix(0x302,0x303,0,1); else BlendFunc(0x302,0x303);
     };
-    if(imported) pictures[front].valid=false;
+    if(imported) {
+        pictures[front].valid=false;
+        if(draw) { shownTag=motion.outputTag; drawn=true; }
+    }
     else {
         UseProgram(program);
         Picture &p=pictures[front];
@@ -321,6 +340,7 @@ static U paint(bool show) {
             // The IHU uses softfp. Pass pointers so the driver and compiler agree.
             Uniform2fv(uCrop,1,crop); Uniform3fv(uBend,1,bend); Uniform4fv(uLast,1,last); Uniform2fv(uFade,1,alpha);
             Viewport(r.x,r.y,r.w,r.h); DrawArrays(5,0,4);
+            shownTag=image.tag; drawn=true;
         };
         if(draw) {
             const U old=animation.old,shape=animation.tag[old]&3;
@@ -398,6 +418,10 @@ static U paint(bool show) {
     paintMs=(int)(GetTickCount()-paintBegan);
     if(upload) motion.ready.put(imported ? Motion::Retained : Motion::Empty);
     if(error) return error;
+    if(drawn && shared::area && shared::epoch()==epoch) {
+        __atomic_store_n(&shared::area->drawnTag,shownTag,__ATOMIC_RELEASE);
+        __atomic_store_n(&shared::area->drawnEpoch,epoch,__ATOMIC_RELEASE);
+    }
     if(fresh && draw && animation.upload && !animation.hold) motion.drawn.put(motion.drawn.get()+1);
     return 0;
 }

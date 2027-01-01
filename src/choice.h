@@ -13,7 +13,12 @@
 namespace choice {
 enum : unsigned { Manager=0x421e6754, Kind=0x42180abc, CarPlay=0x63, Nobody=0x61, Lines=20, Columns=128, Sources=0x1f, Often=200, Look=3000 };
 enum : unsigned { Alive=1000 };                           // ms: the last sign of our window
-static unsigned at,step_,lookAt,width,table_,data_,rows;                  // the first line's number; from line to line
+struct List {
+    unsigned manager,table,data,head,at,stride,width,rows,lines,columns,unit,kind;
+};
+static List list;
+static HANDLE listOwner;
+static unsigned listVersion,lookAt;
 static const wchar_t *why;                                  // told last
 static unsigned told;                                     // lines in the report: not without end
 static volatile unsigned ours;                            // the lines that are ours now, one bit each
@@ -22,16 +27,10 @@ static unsigned made;
 static volatile bool heard;                               // a choice was heard once, now or in an earlier drive
 static bool noted;
 static wchar_t file[340];
-static volatile bool dead;
-// Put the radio's source list back when the receiver crashes.
-static LONG onCrash(void **p) {
-    if(!fault::fatal(p)) return 0;
-    dead=true;
-    const unsigned to=CarPlay; DWORD n=0;
-    for(unsigned i=0;at && i<rows;i++) if(ours>>i&1) quiet::writeOf(fourth::hmi,(void*)(size_t)(at+i*step_),&to,width,&n);
-    ours=0;
-    return 0;
-}
+static bool dead,changing;
+static bool enter() { bool idle=false; return __atomic_compare_exchange_n(&changing,&idle,true,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED); }
+struct Leave { ~Leave() { __atomic_store_n(&changing,false,__ATOMIC_RELEASE); } };
+static LONG onCrash(void **p);
 static void begin(const wchar_t *base) {
     auto handler=(void*(*)(DWORD,LONG(*)(void**)))GetProcAddressW(LoadLibraryW(L"coredll.dll"),L"AddVectoredExceptionHandler");
     if(handler) handler(1,onCrash);
@@ -46,24 +45,31 @@ static void note() {
     HANDLE h=CreateFileW(file,GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
     if(h!=INVALID_HANDLE_VALUE) CloseHandle(h);
 }
-static bool word(unsigned from,unsigned &v) { return fourth::get(from,&v,4); }
-static bool same(unsigned from,const char *name) {
+static bool word(HANDLE h,unsigned from,unsigned &v) { return fourth::get(h,from,&v,4); }
+static bool word(unsigned from,unsigned &v) { return word(fourth::current(),from,v); }
+static bool same(HANDLE h,unsigned from,const char *name) {
     // At any address: what is read has to begin at a multiple of four
     unsigned v[8]; const unsigned off=from&3; unsigned n=0; while(name[n]) ++n;
-    if(from<0x10000 || off+n+1>sizeof v || !fourth::get(from-off,v,(off+n+4)&~3u)) return false;
+    if(from<0x10000 || off+n+1>sizeof v || !fourth::get(h,from-off,v,(off+n+4)&~3u)) return false;
     const char *p=(const char*)v+off;
     for(unsigned i=0;i<=n;i++) if(p[i]!=name[i]) return false;
     return true;
 }
-static bool no(const wchar_t *what) { if(why!=what && told<40) { ++told; why=what; ihu_log(L"[choice] the list on the driver display is left alone: %s",what); } at=0; ours=0; return false; }
+static bool same(unsigned from,const char *name) { return same(fourth::current(),from,name); }
+static bool no(const wchar_t *what) {
+    if(why!=what && told<40) { ++told; why=what; ihu_log(L"[choice] the list on the driver display is left alone: %s",what); }
+    list={}; listOwner=0; made=0;
+    __atomic_store_n(&ours,0u,__ATOMIC_RELEASE);
+    return false;
+}
 // The table of that name
-static unsigned table(unsigned manager) {
+static unsigned table(HANDLE h,unsigned manager) {
     unsigned cell=0;
-    if(!word(manager+4,cell)) return 0;
+    if(!word(h,manager+4,cell)) return 0;
     for(int i=0;i<1000 && cell;i++) {
         unsigned c[3],e[2];
-        if(!fourth::get(cell,c,12) || !fourth::get(c[2],e,8)) return 0;
-        if(same(e[0],"DIMChart_SourceListDB")) return e[1];
+        if(!fourth::get(h,cell,c,12) || !fourth::get(h,c[2],e,8)) return 0;
+        if(same(h,e[0],"DIMChart_SourceListDB")) return e[1];
         cell=c[1];
     }
     return 0;
@@ -79,60 +85,120 @@ static unsigned place(const unsigned *kinds,unsigned which,unsigned &kind) {
     }
     return off+(kind==4 ? 2-run*2 : kind==5 ? 3-run : 0);
 }
+// Resolve the appid column from the current process and table, including the column plan.
+// This is read-only and can also be used by the crash handler without logging or changing the cache.
+static const wchar_t *locate(HANDLE h,List &result) {
+    unsigned m=0,strings[2],unit=0,db=0,t[17],plan[Columns/8+Columns];
+    if(!word(h,Manager,m) || !m || !fourth::get(h,m+0x3c,strings,8) || !strings[0] || !word(h,m+0x54,unit) || !unit || unit>16) return L"no manager";
+    if(!(db=table(h,m))) return L"not made yet";
+    if(!fourth::get(h,db,t,sizeof t) || t[0]!=Kind) return L"another kind of table";
+    const unsigned columns=t[0x14/4],lines=t[0x18/4],size=t[0x34/4],data=t[0xc/4],head=t[0x3c/4];
+    if(!(t[0x38/4]&255) || !data) return L"still empty";
+    if(!columns || columns>Columns || !lines || lines>5000 || size<4 || size>8192 || size&3 || (data&3) ||
+       data>~0u-lines*size) return L"another size";
+    // Behind three words: the columns' kinds, eight in a word, and then their names, as numbers in the list of all texts
+    const unsigned kinds=(columns-1)/8+1,names=unit==1 ? columns : (columns+1)/2;
+    if(!fourth::get(h,head+12,plan,(kinds+names)*4)) return L"no plan";
+    for(unsigned i=0;i<columns;i++) {
+        const unsigned id=unit==1 ? plan[kinds+i] : plan[kinds+i/2]>>(i&1 ? 0 : 16)&0xffff;
+        if(!same(h,strings[1]+unit*id,"appid")) continue;
+        unsigned kind=0; const unsigned off=place(plan,i,kind);
+        const unsigned width=kind==5 ? 1 : kind==4 ? 2 : 4;
+        if((kind && kind!=3 && kind!=4 && kind!=5) || off+width>size || (off&3)+width>4) return L"another kind of number";
+        result={m,db,data,head,data+off,size,width,lines<Lines ? lines : (unsigned)Lines,lines,columns,unit,kind};
+        return 0;
+    }
+    return L"no such column";
+}
+static bool ownerMatches() {
+    return listOwner && listOwner==fourth::current() && listVersion==fourth::version();
+}
+static bool headerMatches() {
+    unsigned manager=0,t[17];
+    return ownerMatches() && word(listOwner,Manager,manager) && manager==list.manager &&
+        fourth::get(listOwner,list.table,t,sizeof t) && t[0]==Kind && t[0xc/4]==list.data &&
+        t[0x14/4]==list.columns && t[0x18/4]==list.lines && t[0x34/4]==list.stride &&
+        (t[0x38/4]&255) && t[0x3c/4]==list.head;
+}
+static bool schemaMatches() {
+    List current{};
+    return ownerMatches() && !locate(listOwner,current) && !memcmp(&list,&current,sizeof list);
+}
+static bool readApp(unsigned row,unsigned &value) {
+    const unsigned where=list.at+row*list.stride;
+    if(!word(listOwner,where&~3u,value)) return false;
+    value=value>>((where&3)*8)&(list.width==4 ? ~0u : (1u<<list.width*8)-1);
+    return true;
+}
+static bool writeApp(unsigned row,unsigned value) {
+    DWORD n=0;
+    return ownerMatches() && quiet::writeOf(listOwner,(void*)(size_t)(list.at+row*list.stride),&value,list.width,&n) && n==list.width;
+}
 static bool find() {
-    unsigned m=0,strings[3],unit=0,db=0,t[17]; static unsigned plan[Columns/8+Columns];
-    if(!fourth::hmi && !fourth::find()) return no(L"no HMI");
+    if(!fourth::current() && !fourth::find()) return no(L"no HMI");
     // Only in the very program that was looked at (fourth.h)
     unsigned note[8];
     if(!fourth::place(note)) { fourth::drop(); return no(L"not the HMI we know, or not ready"); }
-    if(!word(Manager,m) || !m || !fourth::get(m+0x3c,strings,8) || !strings[0] || !word(m+0x54,unit) || unit>16) return no(L"no manager");
-    if(!(db=table(m))) return no(L"not made yet");
-    if(!fourth::get(db,t,sizeof t) || t[0]!=Kind) return no(L"another kind of table");
-    const unsigned columns=t[0x14/4],lines=t[0x18/4],size=t[0x34/4],data=t[0xc/4],head=t[0x3c/4];
-    if(!(t[0x38/4]&255) || !data) return no(L"still empty");
-    if(why==0 && told<40) { ++told; ihu_log(L"[choice] the table: %u columns, %u lines of %u bytes, texts by %u",columns,lines,size,unit); }
-    if(!columns || columns>Columns || !lines || lines>5000 || size<4 || size>8192 || size&3) return no(L"another size");
-    // Behind three words: the columns' kinds, eight in a word, and then their names, as numbers in the list of all texts
-    const unsigned kinds=(columns-1)/8+1,names=unit==1 ? columns : (columns+1)/2;
-    if(!fourth::get(head+12,plan,(kinds+names)*4)) return no(L"no plan");
-    for(unsigned i=0;i<columns;i++) {
-        const unsigned id=unit==1 ? plan[kinds+i] : plan[kinds+i/2]>>(i&1 ? 0 : 16)&0xffff;
-        if(!same(strings[1]+unit*id,"appid")) continue;
-        unsigned kind=0; const unsigned off=place(plan,i,kind);
-        width=kind==5 ? 1 : kind==4 ? 2 : 4;
-        if((kind && kind!=3 && kind!=4 && kind!=5) || off+width>size) { ihu_log(L"[choice] column %u is of kind %u, at %u",i,kind,off); return no(L"another kind of number"); }
-        at=data+off; step_=size; table_=db; data_=data; rows=lines<Lines ? lines : (unsigned)Lines; why=0;
-        if(told<40) ihu_log(L"[choice] the list on the driver display is found: column %u of kind %u, at %u",i,kind,off);
-        return true;
+    listOwner=fourth::current(); listVersion=fourth::version();
+    if(const wchar_t *reason=locate(listOwner,list)) return no(reason);
+    if(told<40) {
+        ++told;
+        ihu_log(L"[choice] the list on the driver display: %u columns, %u lines of %u bytes, appid of kind %u at %u",list.columns,list.lines,list.stride,list.kind,list.at-list.data);
     }
-    return no(L"no such column");
+    why=0;
+    return true;
+}
+// Restore only rows that still belong to our exact table and still contain our marker.
+// A crash in the middle of a table update must not wait for that thread or use a partial cache.
+// The normal startup recovery will find any markers left in that case.
+static LONG onCrash(void **p) {
+    if(!fault::fatal(p) || __atomic_exchange_n(&dead,true,__ATOMIC_ACQ_REL) || !enter()) return 0;
+    Leave leave;
+    const unsigned owned=__atomic_exchange_n(&ours,0u,__ATOMIC_ACQ_REL);
+    if(!owned || !quiet::writeOf || !headerMatches()) return 0;
+    unsigned a=0,b=0,kind=0;
+    if(!word(listOwner,fourth::Root,a) || !word(listOwner,a,b) || !word(listOwner,b,kind) || kind!=fourth::Kind) return 0;
+    for(unsigned i=0;i<list.rows;i++) if(owned>>i&1) {
+        if(!schemaMatches()) break;
+        unsigned value=0;
+        if(!readApp(i,value)) break;
+        if(value==Nobody && (!headerMatches() || !writeApp(i,CarPlay))) break;
+    }
+    return 0;
 }
 // here: a phone is with us
 static void keep(bool here) {
+    if(__atomic_load_n(&dead,__ATOMIC_ACQUIRE) || !enter()) return;
+    Leave leave;
+    if(__atomic_load_n(&dead,__ATOMIC_ACQUIRE)) return;
     const unsigned t=GetTickCount();
+    const unsigned owned=__atomic_load_n(&ours,__ATOMIC_ACQUIRE);
     // The end is not put off
-    if((here || !ours) && lookAt && (int)(t-lookAt)<(int)(at ? (unsigned)Often : (unsigned)Look)) return;
-    if(dead || (!here && !ours && made) || fourth::never || !quiet::readOf || !quiet::writeOf) return;
+    if((here || !owned) && lookAt && (int)(t-lookAt)<(int)(list.at ? (unsigned)Often : (unsigned)Look)) return;
+    if((!here && !owned && made) || fourth::never || !quiet::readOf || !quiet::writeOf) return;
     lookAt=t|1;
     note();
     // Its place is asked for anew each time the numbers do not look like apps: the HMI may have begun anew
-    if(!at && !find()) return;
-    unsigned mine=0,changed=0,now[4];
-    if(!fourth::get(table_,now,16) || now[0]!=Kind || now[3]!=data_) { fourth::drop(); no(L"it has gone"); return; }
+    if(!list.at && !find()) return;
+    unsigned mine=0,changed=0;
+    if(!headerMatches()) { if(ownerMatches()) fourth::drop(); no(L"it has gone"); return; }
+    if(!schemaMatches()) { no(L"its column plan has changed"); return; }
     here=here && heard;
-    for(unsigned i=0;i<rows;i++) {
-        const unsigned where=at+i*step_,shift=(where&3)*8; unsigned v=0; DWORD n=0;
-        if(!word(where&~3u,v)) { fourth::drop(); no(L"it has gone"); return; }
-        v=v>>shift&(width==4 ? ~0u : (1u<<width*8)-1);
+    for(unsigned i=0;i<list.rows;i++) {
+        if(__atomic_load_n(&dead,__ATOMIC_ACQUIRE)) return;
+        unsigned v=0;
+        if(!readApp(i,v)) { if(ownerMatches()) fourth::drop(); no(L"it has gone"); return; }
         const unsigned from=here ? CarPlay : Nobody,to=here ? Nobody : CarPlay;
         if(v==from) {
-            if(!quiet::writeOf(fourth::hmi,(void*)(size_t)where,&to,width,&n) || n!=width) { no(L"it cannot be written"); return; }
+            // HMI can replace the table or its column plan in place between polling and writing.
+            if(!headerMatches() || !schemaMatches()) { no(L"its column plan has changed"); return; }
+            if(!writeApp(i,to)) { no(L"it cannot be written"); return; }
             v=to; ++changed;
         }
         if(v==Nobody) mine|=1u<<i;
     }
     if(changed && told<40) { ++told; ihu_log(L"[choice] Apple CarPlay on the driver display is %s, lines %x",here ? L"ours" : L"the radio's again",here ? mine : 0); }
-    ours=here ? mine : 0; made=1;
+    __atomic_store_n(&ours,here ? mine : 0u,__ATOMIC_RELEASE); made=1;
 }
 // The numbers of such a text, 0: another one. q: its length and the letters
 static unsigned numbers(const volatile unsigned *q,unsigned (&v)[7]) {
@@ -180,7 +246,7 @@ static void listen(bool count) {
     if(best[3]!=Sources || best[6]!=1 || line-1>=Lines) return;
     heard=true;
     if(!count) return;
-    const bool us=ours>>(line-1)&1;
+    const bool us=!__atomic_load_n(&dead,__ATOMIC_ACQUIRE) && (__atomic_load_n(&ours,__ATOMIC_ACQUIRE)>>(line-1)&1);
     ihu_log(L"[choice] line %u was chosen on the driver display, ours: %u",line,(unsigned)us);
     if(!us) return;
     chosen=t|1;

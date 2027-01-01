@@ -19,6 +19,7 @@ static volatile U finished,drawn,code;
 // phone writes on it stays a little inside (safeArea in session.h).
 enum : U { Top=34, Lines=380 };
 static hw::Counter lastAt;                                // when the phone was last heard, with a map open
+static U streamEpoch() { return hw::source.epoch ? hw::source.epoch() : 0; }
 static U draw() {
     HANDLE g=LoadLibraryW(L"GraphicsLib.dll"),e=LoadLibraryW(L"libEGL.dll"),s=LoadLibraryW(L"libGLESv2.dll");
     if(!g || !e || !s) return 1;
@@ -110,16 +111,18 @@ static U draw() {
             }
             static const float corners[]={-1,-1,1,-1,-1,1,1,1};
             EnableVertexAttribArray(0); VertexAttribPointer(0,2,0x1406,0,0,corners);
-            U width=0,height=0;
+            U width=0,height=0,shownEpoch=streamEpoch();
             bool on=false;
             // The last to flip before the display's beat is seen, so ours is given late, just in
             // time: a frame of the navigation in between has little time left to win.
             U wait=0,most=12,steady=0,beat=GetTickCount(),missed=0,between=0,mine=0;
             motion.takes.put(1);
             while(!code && !finished) {
-                const bool fresh=motion.ready.get();
+                const U epoch=streamEpoch();
+                bool fresh=motion.ready.get()!=0;
+                if(fresh && motion.epoch!=epoch) { motion.ready.put(0); fresh=false; }
                 const U now=GetTickCount();
-                if(on && !fresh && (int)(now-lastAt.get())>(int)Quiet) {
+                if(on && (shownEpoch!=epoch || (!fresh && (int)(now-lastAt.get())>(int)Quiet))) {
                     on=false;
                     Disable(0xC11);
                     for(U k=0;k<3 && !code;k++) { Clear(0x4000); if(!SwapBuffers(display,surface)) code=9; }
@@ -141,6 +144,7 @@ static U draw() {
                         TexSubImage2D(0xDE1,0,0,0,vw>>i,vh>>i,format,0x1401,motion.pixels+i*vw*vh);
                     }
                     width=vw; height=vh;
+                    shownEpoch=epoch;
                 }
                 Disable(0xC11); Clear(0x4000);
                 Viewport(0,0,W,H);
@@ -191,16 +195,20 @@ static bool drawOwn() {
     if(!plane::lookUp()) return false;
     motion.takes.put(1);
     bool good=true;
+    U shownEpoch=streamEpoch();
     while(good && !finished) {
+        const U epoch=streamEpoch();
+        if(plane::open_ && shownEpoch!=epoch && !(good=plane::close())) break;
         if(!motion.ready.get()) {
             if(plane::open_ && (int)(GetTickCount()-lastAt.get())>(int)Quiet) { ihu_log(L"[dim] phone not heard, display given back"); good=plane::close(); }
             else good=plane::stay();
             Sleep(4);
             continue;
         }
+        if(motion.epoch!=epoch) { motion.ready.put(0); continue; }
         good=plane::draw(motion.pixels,motion.vw,motion.vh,Top,Lines);
         motion.ready.put(0);
-        if(good) { ++drawn; own=1; }
+        if(good) { shownEpoch=epoch; ++drawn; own=1; }
     }
     motion.takes.put(0);
     own=good;

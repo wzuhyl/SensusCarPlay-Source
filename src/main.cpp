@@ -118,11 +118,13 @@ static hw::Counter watching;                             // the phone is visible
 alignas(8) static unsigned char work[projection::LiveInput::Room+projection::Queue::Capacity];
 static projection::LiveInput input(work);
 static bool resumed=true;
+static unsigned inputEpoch;
 static bool never() { return false; }
 static bool mainPaused() { if(hw::motion.takes.get()) return false; resumed=true; return true; }
 static void mainWant() { shared::area->wantMain=1; }
 static const hw::Byte *mainPeek(hw::U &n,hw::U &w,hw::U &h,bool) {
-  if(resumed) { resumed=false; input.attach(shared::area); mainWant(); }
+  const unsigned epoch=shared::epoch();
+  if(resumed || epoch!=inputEpoch) { resumed=false; inputEpoch=epoch; input.attach(shared::area); mainWant(); }
   if(!input.step(GetTickCount())) return 0;
   hw::motion.inputTag=input.queue.tag;
   n=input.size;
@@ -132,7 +134,7 @@ static const hw::Byte *mainPeek(hw::U &n,hw::U &w,hw::U &h,bool) {
 static void mainPop() { input.prepared=false; }
 static void startDecoder() {
   hw::ended.put(0); hw::broken.put(0); resumed=true;
-  hw::source={never,mainPaused,mainPeek,mainPop,mainWant,hw::native::clear};
+  hw::source={never,mainPaused,mainPeek,mainPop,mainWant,hw::native::clear,shared::epoch};
   HANDLE h=CreateThread(0,0,hw::run,0,0,0);
   if(h) CloseHandle(h); else { ihu_log(L"[host] no thread for the decoder, error %u",GetLastError()); hw::ended.put(0x10000|116); }
 }
@@ -297,13 +299,25 @@ public:
   }
   void watch() {
     const unsigned confirmed=currentArea();
+    const unsigned epoch=shared::epoch();
+    const bool newStream=epoch!=videoEpoch;
+    videoEpoch=epoch;
     const bool animate=(confirmed==shared::Whole || confirmed==shared::Tile) && (shared::tag()&3);
     const bool tile=last.state==TILE && (animate || confirmed==shared::Tile);
     const bool live=shared::area && running==1 && shown && shared::area->status.now && !hw::ended.get() && !hw::broken.get();
     const auto video=shared::mainVideo((!live || appHome || settingsOpen) ? shared::Hidden : last.state==TILE ? shared::Tile : shared::Whole,confirmed);
     const bool picture=video.show || (animate && video.decode);
-    hw::animate.put(animate && video.decode);
-    if(!picture) { hw::willAt.put(0); hw::blockTouch.put(0); }
+    const bool animating=animate && video.decode,animationChanged=animating!=(hw::animate.get()!=0);
+    hw::animate.put(animating);
+    if(!picture || !animating) hw::blockTouch.put(0);
+    if(!picture) hw::willAt.put(0);
+    if(shared::area) {
+      __atomic_store_n(&shared::area->viewingAt,picture ? GetTickCount()|1 : 0u,__ATOMIC_RELEASE);
+      if(!picture) {
+        __atomic_store_n(&shared::area->drawnTag,0u,__ATOMIC_RELEASE);
+        __atomic_store_n(&shared::area->drawnEpoch,0u,__ATOMIC_RELEASE);
+      }
+    }
     // The picture is drawn line for line, both in the tile and on the whole screen: a touch stands for its own point
     if(touchWide!=shared::MainWidth) { touchWide=shared::MainWidth; hw::across.put(touchWide); set("touchWide",touchWide); }
     if(shown && (picture && tile)!=(hw::tile.get()!=0)) position(picture && tile);
@@ -313,11 +327,12 @@ public:
       set("playing",picture);
       view->as<QQuickWindow>()->update();
       ihu_log(picture ? L"[host] CarPlay on the screen" : L"[host] CarPlay off the screen, %u pictures drawn",hw::motion.drawn.get());
-    } else if(video.decode && (hw::motion.ready.get()==hw::Motion::Fresh || hw::redraw.get())) view->as<QQuickWindow>()->update();
+    } else if(video.decode && (newStream || animationChanged || hw::motion.ready.get()==hw::Motion::Fresh || hw::redraw.get())) view->as<QQuickWindow>()->update();
     const int bad=(int)(hw::broken.get() ? hw::broken.get() : hw::ended.get()&0xffff);
     if(bad!=mainError) { mainError=bad; set("mainError",bad); }
   }
   int mainError=0,touchWide=0;
+  unsigned videoEpoch=0;
   // The phone's name and the song it plays, for the title bar and the unit's collapsed tile (shared.h)
   unsigned deviceSeen=0,musicSeen=0;
   void readNames() {
@@ -456,8 +471,11 @@ public:
   void onProbe(int what) {
     if(what>=0x1000000) {
       const unsigned area=currentArea(),target=last.state==TILE ? shared::Tile : shared::Whole;
-      const unsigned shape=shared::tag()&3,word=(unsigned)what&0xffffff;
-      const bool moving=whole.moving || hw::blockTouch.get() || (area && area!=target) || (area && shape && shape!=target);
+      const unsigned tag=shared::tag(),word=(unsigned)what&0xffffff;
+      const bool waiting=shared::area && (__atomic_load_n(&shared::area->viewChanging,__ATOMIC_ACQUIRE) ||
+          __atomic_load_n(&shared::area->drawnEpoch,__ATOMIC_ACQUIRE)!=shared::epoch() ||
+          !shared::touchLayout(target,area,tag,__atomic_load_n(&shared::area->drawnTag,__ATOMIC_ACQUIRE)));
+      const bool moving=whole.moving || hw::blockTouch.get() || waiting;
       if(shared::area && watching.get() && area!=shared::Unknown && (!moving || !(word&(1u<<20)))) shared::touch(word);
       return;
     }

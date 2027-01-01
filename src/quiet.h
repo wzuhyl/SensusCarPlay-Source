@@ -39,15 +39,17 @@ static volatile int shown,named;                          // shown: the phone is
 static volatile unsigned turn;                            // goes up with each change: tiles.h then has the HMI ask anew
 static DWORD labelAt;
 static unsigned renamed;
-static bool face(DWORD &at,unsigned &number,unsigned char &own) {
+static bool face(HANDLE h,DWORD &at,unsigned &number,unsigned char &own) {
     DWORD got=0; at=0;
-    return program && readOf(program,(const void*)(size_t)Face,&at,4,&got) && got==4 && at>=0x10000 && at<0x40000000 && !(at&3) &&
-        readOf(program,(const void*)(size_t)(at+Label),&number,4,&got) && got==4 && readOf(program,(const void*)(size_t)(at+Own),&own,1,&got) && got==1;
+    return h && readOf(h,(const void*)(size_t)Face,&at,4,&got) && got==4 && at>=0x10000 && at<0x40000000 && !(at&3) &&
+        readOf(h,(const void*)(size_t)(at+Label),&number,4,&got) && got==4 && readOf(h,(const void*)(size_t)(at+Own),&own,1,&got) && got==1;
 }
+static bool face(DWORD &at,unsigned &number,unsigned char &own) { return face(program,at,number,own); }
 static bool write(DWORD at,unsigned number) { DWORD n=0; return writeOf(program,(void*)(size_t)(at+Label),&number,4,&n) && n==4; }
 static void label() {
     DWORD at; unsigned number; unsigned char own;
     if(!face(at,number,own)) { named=0; return; }         // it has ended, and its memory with it
+    if(named && at!=labelAt) named=0;                    // the current face has its own label
     if(shown && !never) {
         if(own || number>6) { named=0; return; }
         if(number==Named) return;
@@ -68,7 +70,7 @@ static void label() {
         renamed=0;
     }
 }
-static void drop() { if(program) CloseHandle(program); program=0; }
+static void drop() { if(HANDLE h=__atomic_exchange_n(&program,(HANDLE)0,__ATOMIC_ACQ_REL)) CloseHandle(h); }
 static bool lookUp() {
     HANDLE core=LoadLibraryW(L"coredll.dll"),tool=LoadLibraryW(L"toolhelp.dll");
     const struct { void *to; HANDLE from; const wchar_t *name; } all[]={{&readOf,core,L"ReadProcessMemory"},{&writeOf,core,L"WriteProcessMemory"},{&openOf,core,L"OpenProcess"},
@@ -85,14 +87,16 @@ static bool find() {
     if(first(h,&p)) do { if(programs::same(p.exe,L"DiPO.exe")) id=p.id; p.size=sizeof p; } while(!id && next(h,&p));
     done(h);
     if(!id) return false;
-    if(!(program=openOf(0,0,id)) && !(program=openOf(0x1f0fff,0,id))) { ihu_log(L"[quiet] the radio's CarPlay cannot be opened, error %u",GetLastError()); return false; }
+    HANDLE found=openOf(0,0,id);
+    if(!found) found=openOf(0x1f0fff,0,id);
+    if(!found) { ihu_log(L"[quiet] the radio's CarPlay cannot be opened, error %u",GetLastError()); return false; }
     for(unsigned at=Code;at<Code+Bytes;at+=sizeof part) {
-        if(!readOf(program,(const void*)(size_t)at,part,sizeof part,&got) || got!=sizeof part) { ihu_log(L"[quiet] the radio's CarPlay cannot be read, error %u",GetLastError()); drop(); return false; }
+        if(!readOf(found,(const void*)(size_t)at,part,sizeof part,&got) || got!=sizeof part) { ihu_log(L"[quiet] the radio's CarPlay cannot be read, error %u",GetLastError()); CloseHandle(found); return false; }
         for(unsigned v:part) sum=(sum^v)*0x01000193u;
     }
-    if(sum==Sum) return true;
+    if(sum==Sum) { __atomic_store_n(&program,found,__ATOMIC_RELEASE); return true; }
     ihu_log(L"[quiet] the radio's CarPlay is another one, %x: it is left alone",sum);
-    never=true; drop();
+    never=true; CloseHandle(found);
     return false;
 }
 static bool off() {
@@ -120,7 +124,23 @@ static void step() {
     if(!put(1) || !look(v) || v!=1) { ihu_log(L"[quiet] the radio does not let us, error %u",GetLastError()); never=true; off(); return; }
     if(before) ++again; else { again=0; ihu_log(L"[quiet] the radio's CarPlay passes over its errors now"); }
 }
-static LONG onCrash(void **p) { if(!fault::fatal(p)) return 0; over=1; if(on) put(0); if(named && program) write(labelAt,0); return 0; }
+static LONG onCrash(void **p) {
+    if(!fault::fatal(p) || __atomic_exchange_n(&over,1,__ATOMIC_ACQ_REL)) return 0;
+    HANDLE h=__atomic_load_n(&program,__ATOMIC_ACQUIRE);
+    if(!h || !readOf || !writeOf) return 0;
+    DWORD n=0,at=0; unsigned char v=0,own=0;
+    unsigned number=0;
+    if(on && readOf(h,(const void*)(size_t)Switch,&v,1,&n) && n==1 && v==1 &&
+       h==__atomic_load_n(&program,__ATOMIC_ACQUIRE)) {
+        v=0; writeOf(h,(void*)(size_t)Switch,&v,1,&n);
+    }
+    // Never clear a newly opened DiPO session or a label that HMI has already replaced.
+    if(named && face(h,at,number,own) && at==labelAt && number==Named && !own &&
+       h==__atomic_load_n(&program,__ATOMIC_ACQUIRE)) {
+        number=0; writeOf(h,(void*)(size_t)(at+Label),&number,4,&n);
+    }
+    return 0;
+}
 // A run that was killed has left it on. The radio's own use of it lasts a moment only.
 static void repair() {
     unsigned char v=0,own; DWORD at; unsigned number;
@@ -128,15 +148,15 @@ static void repair() {
     // It says 5 by itself only with a session of its own
     if(face(at,number,own) && number==Named && !own) ihu_log(L"[quiet] a phone left by the last run, cleared: %u",(unsigned)write(at,0));
     if(!look(v) || v!=1) return;
-    for(int i=0;i<10 && !over;i++) { Sleep(100); if(!look(v) || v!=1) return; }
-    if(!over) ihu_log(L"[quiet] left on by the last run, cleared: %u",(unsigned)put(0));
+    for(int i=0;i<10 && !__atomic_load_n(&over,__ATOMIC_ACQUIRE);i++) { Sleep(100); if(!look(v) || v!=1) return; }
+    if(!__atomic_load_n(&over,__ATOMIC_ACQUIRE)) ihu_log(L"[quiet] left on by the last run, cleared: %u",(unsigned)put(0));
 }
 static DWORD run(void*) {
     if(!lookUp()) return 1;
     auto handler=(void*(*)(DWORD,LONG(*)(void**)))GetProcAddressW(LoadLibraryW(L"coredll.dll"),L"AddVectoredExceptionHandler");
     if(handler) handler(1,onCrash);
     repair();
-    while(!over) { step(); label(); if(!never) listen(); Sleep(200); }
+    while(!__atomic_load_n(&over,__ATOMIC_ACQUIRE)) { step(); label(); if(!never) listen(); Sleep(200); }
     shown=0; label();
     for(int i=0;i<10 && !off();i++) Sleep(100);
     if(on) ihu_log(L"[quiet] the switch stays on until the phone is connected anew or the radio restarts");

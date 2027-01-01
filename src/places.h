@@ -2,7 +2,8 @@
 // Our own addresses, for the phone, and whether somebody knocks at our door. After net.c of
 // SensusAndroidAutoPlus by aaayd (GPL-3.0). The hotspot is made by another box in the car, so the phone may
 // reach us only while the car has its internet through the radio, over Bluetooth: seen in the car, the private
-// address the radio has then answers from the hotspot, the inner one never does. The report gets only what kind they are.
+// address the radio has then answers from the hotspot, the inner one never does. The report includes the local
+// IPv4 addresses and their kind for connection diagnostics.
 namespace places {
 using u8=unsigned char; using U=unsigned;
 enum { Most=4 };

@@ -53,14 +53,14 @@ HANDLE CreateFileW(const wchar_t *path,DWORD access,DWORD share,void*,DWORD how,
     ++opens; openMark=true; flushed=false; return (HANDLE)1;
 }
 DWORD GetFileSize(HANDLE,DWORD*) { assert(openMark); return marked; }
-BOOL WriteFile(HANDLE,const void*,DWORD n,DWORD *put,void*) { assert(openMark && n==marked+1); *put=marked=n; return 1; }
+BOOL WriteFile(HANDLE,const void*,DWORD n,DWORD *put,void*) { assert(openMark && n>marked && n<=2); *put=marked=n; return 1; }
 BOOL FlushFileBuffers(HANDLE) { assert(openMark); return flushed=!failFlush; }
 BOOL CloseHandle(HANDLE) { assert(openMark); openMark=false; return 1; }
 BOOL DeleteFileW(const wchar_t *path) { assert(!wcscmp(path,native::marker) && marked && !openMark); marked=0; return 1; }
 static void trials() {
     auto begin=[] {
         // A new process loses its handles and globals. Only the marker survives.
-        openMark=false; native::trial=native::New; motion.copyOnly.put(0);
+        openMark=false; native::trial=native::New; native::interrupted=0; motion.copyOnly.put(0);
         native::begin(L"\\q\\");
         return native::startTrial();
     };
@@ -75,12 +75,20 @@ static void trials() {
     failFlush=false; assert(begin() && marked==1 && flushed && openMark);
     assert(native::startTrial() && marked==1);
     assert(begin() && marked==2 && flushed && openMark); // one interruption, retry
-    native::finishTrial(true); assert(!marked && !openMark);
+    native::images[0].handle=(void*)1; native::images[0].checks=2;
+    native::images[1].handle=(void*)2; native::images[1].checks=1;
+    assert(!native::verified());
+    native::images[1].checks=2; assert(native::verified());
+    native::images[0]=native::images[1]={};
+    native::finishTrial(); assert(!marked && !openMark);
     const unsigned before=opens;
     native::clear(); // hide and reopen after verification
-    assert(native::startTrial() && native::trial==native::Passed && opens==before);
-    native::finishTrial(false); // a later failure cannot re-arm the trial
-    assert(native::trial==native::Passed);
+    assert(native::startTrial() && native::trial==native::Trying && opens==before+1 && marked==2);
+    native::finishTrial(); assert(!marked && !openMark);
+    // A later buffer in the same retrying process still carries the previous interruption.
+    assert(native::startTrial() && marked==2);
+    assert(!begin() && motion.copyOnly.get() && marked==2);
+    marked=0; // clear data
     assert(begin() && marked==1); // new app, fresh count
     assert(begin() && marked==2);
     assert(!begin() && motion.copyOnly.get() && !openMark);
@@ -88,11 +96,13 @@ static void trials() {
     marked=0; // clear data
     assert(begin() && begin()); // clean stop during the retry
     native::clear(); assert(!marked && !openMark);
-    assert(native::startTrial() && marked==1);
+    assert(native::startTrial() && marked==2);
     native::clear(); assert(!marked && !openMark);
 }
 // ---- the source
 struct Unit { std::vector<Byte> d; U w,h; }; static std::deque<Unit> q; static std::mutex qm; static std::atomic<bool> stop{false},present{true}; static std::atomic<int> wants;
+static std::atomic<U> sourceEpoch{1};
+static U s_epoch() { return sourceEpoch.load(); }
 static bool s_over() { return stop; } static bool s_pause() { return !motion.takes.get(); } static void s_want() { ++wants; }
 static std::atomic<int> snapshot{-1};
 static U layout(Byte n) { return n<100 ? 5 : 10; }
@@ -144,6 +154,11 @@ static void transitions() {
         assert(queue.next(out,n)==projection::Queue::Ready && queue.tag==expected && n==5);
     }
     queue.attach(area); assert(!queue.tag);
+    const U previousEpoch=shared::epoch();
+    shared::clear(); assert(shared::epoch()==previousEpoch+1);
+    configuration(Whole); assert(tag()!=back);
+    queue.attach(area); queue.poll(30); queue.poll(40);
+    assert(queue.next(out,n)==projection::Queue::Wait);
     area=nullptr;
     for(U t=0;t<=250;t++) {
         auto a=fit({10,112,748,397},Whole,t), b=fit({10,112,748,856},Tile,t);
@@ -197,7 +212,7 @@ int main() {
     motion.drain();
     --b.length;
     assert(!motion.publish(&b,768,864,true) && !motion.ready.get());
-    source={s_over,s_pause,s_peek,s_pop,s_want,native::clear}; motion.takes.put(1);
+    source={s_over,s_pause,s_peek,s_pop,s_want,native::clear,s_epoch}; motion.takes.put(1);
     std::thread e(engine),s(screen),d([]{ run(0); });
     put(9,40); for(int i=0;i<200 && !wants;i++) Sleep(1); Sleep(30); assert(wants && !opened);            // no beginning: left out, a whole picture asked for
     put(1,12000,64,48); for(Byte i=2;i<=40;i++) put(i,(U)i*301); until(40); assert(opened==1 && shownW==64);
@@ -240,6 +255,10 @@ int main() {
     motion.copyOnly.put(1); hold=false; Sleep(120); assert(closed==3 && !buffers);
     assert(move(shared::Whole,shared::Whole)); put(92,30); put(93,77,800,shared::MainHeight); until(93); assert(opened==4 && !motion.frame.y);
     fault.put(5); Sleep(400); put(94,77,800,shared::MainHeight); until(94); assert(opened==5 && !ended.get());              // it goes on after an error
+    // A new main stream can have the same coded size. It still needs its own decoder state.
+    ++sourceEpoch;
+    put(98,77,800,shared::MainHeight); until(98);
+    assert(opened==6 && closed==5 && !ended.get() && motion.epoch==sourceEpoch);
     put(95,77,2000,856); Sleep(100); fault.put(5); Sleep(600);
     stop=true; d.join(); alive=false; e.join(); s.join(); assert(!buffers && opened==closed); puts("OK");
 }

@@ -37,7 +37,7 @@ static unsigned table(unsigned manager,bool tell) {
 static bool no(const wchar_t *what) { if(tries==Tries) ihu_log(L"[field] the sizes of the tile cannot be read: %s",what); return false; }
 static bool read() {
     unsigned m=0,strings[2],unit=0,t[17],note[8]; static unsigned plan[Most/8+Most],line[Wide/4]; wchar_t s[40];
-    if(!fourth::hmi && !fourth::find()) return no(L"no HMI");
+    if(!fourth::current() && !fourth::find()) return no(L"no HMI");
     if(!fourth::place(note)) { fourth::drop(); return no(L"not the HMI we know, or not ready"); }
     if(!choice::word(choice::Manager,m) || !m || !fourth::get(m+0x3c,strings,8) || !strings[0] || !choice::word(m+0x54,unit) || !unit || unit>16) return no(L"no manager");
     const unsigned db=table(m,tries==Tries);

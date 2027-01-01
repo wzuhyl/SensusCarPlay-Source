@@ -15,10 +15,10 @@ HANDLE CreateFileW(const wchar_t *n,DWORD,DWORD,void*,DWORD,DWORD,HANDLE) { asse
 BOOL ReadFile(HANDLE,void *to,DWORD n,DWORD *g,void*) { auto *b=(unsigned char*)to; memset(b,0,n); if(reg==0x30) { b[0]=3; b[1]=0x8c; } if(reg==0x31) memset(b,0x30,n); if(reg==0x11) b[1]=128; if(reg==0x12) memset(b,0x77,n); *g=n; return 1; }
 BOOL WriteFile(HANDLE,const void *p,DWORD n,DWORD *g,void*) { if(reg==0x20) asked.assign((const unsigned char*)p+2,(const unsigned char*)p+n); *g=n; return 1; }
 // The car's hotspot, as Telematics tells it, and the radio's addresses
-static int wifi=2,refuses,mute; static std::vector<int> extra; static unsigned toldOn; static std::vector<Bytes> post; static unsigned process[64]={0,0x3c}; static bool made; static wchar_t queueName[40];
+static int wifi=2,refuses,mute; static std::vector<int> extra; static unsigned toldOn,toldOff; static std::vector<Bytes> post; static unsigned process[64]={0,0x3c}; static bool made; static wchar_t queueName[40];
 static void *i_get() { return made ? process : 0; } static void i_make(void*) { made=true; } static void *q_new(void *p) { return p; } static int q_open(void*,const wchar_t *n,unsigned size,unsigned count) { wcscpy(queueName,n); assert(size==0x2000 && count==1); return 1; }
 static void put32(Bytes &b,size_t at,unsigned v) { for(int i=0;i<4;i++) b[at+i]=(unsigned char)(v>>8*i); }
-static int i_ask(const void *to,int c,unsigned,unsigned,unsigned kind,unsigned n,const unsigned char *d) { assert(to==(void*)0x77); if(mute) return 0; if(kind==2) { assert(c==0x400 && n==4 && *d==2); ++toldOn; if(!refuses) wifi=2; return 0; }
+static int i_ask(const void *to,int c,unsigned,unsigned,unsigned kind,unsigned n,const unsigned char *d) { assert(to==(void*)0x77); if(mute) return 0; if(kind==2) { assert(c==0x400 && n==4 && (*d==2 || *d==0)); if(*d==2) ++toldOn; else ++toldOff; if(!refuses) wifi=*d; return 0; }
     Bytes b(34+(c==0x40b ? 0x70 : 4)); put32(b,0,0x100a); put32(b,14,c); put32(b,26,0x20); put32(b,30,(unsigned)b.size()-34); if(c==0x400) put32(b,34,wifi); else if(c!=0x40b) { assert(!kind && !n && !d); extra.push_back(c); put32(b,34,6); if(c==0x30a) put32(b,26,0xe0); } else { put32(b,34,1); strcpy((char*)&b[38],"My Car"); strcpy((char*)&b[34+0x25],"secret-key"); put32(b,34+0x68,1); } post.push_back(b); return 0; }
 static int q_get(void*,unsigned char *to,unsigned cap,unsigned *got,unsigned ms) { if(post.empty()) { clock_+=ms; return 3; } assert(post[0].size()<=cap); memcpy(to,post[0].data(),post[0].size()); *got=post[0].size(); post.erase(post.begin()); return 0; }
 HANDLE CreateThread(void*,DWORD,DWORD(*f)(void*),void *a,DWORD,DWORD*) { f(a); return (HANDLE)3; }
@@ -75,8 +75,21 @@ static void phone() {
     }
 }
 static unsigned after=1,noWay=0,moved=0; static bool have=true; static unsigned go(int s,int r=0,int f=0) {
-    using namespace blue; story=s; refuse=r; fails=f; visits=0; stage=0; line=false; best=code=0; starts=0; channels.clear(); memset(&net,0,sizeof net); net.port=52100; strcpy(net.id,"id-1"); strcpy(net.mac,"02:03"); net.ip=places::ours; places::look(); net.ips=noWay ? 0 : places::way; net.all=places::all; in=out=lost=0; up=open_=false; got.clear(); records=0; asked.clear();
-    const unsigned began=clock_; unsigned told=0; run([&]{ return s==5 && clock_-began>2000; },[&]{ ++told; if(noWay && clock_-began>noWay) net.ips=places::way; if(moved && clock_-began>moved) net.all=77; },[&]{ if(have && !net.name[0]) { strcpy(net.name,"My Car"); strcpy(net.key,"secret-key"); } return have && clock_-began>9000; },[&]{ static unsigned at; if(starts<after) { at=0; return 0; } if(!at) at=clock_; return clock_-at<5000 ? 2 : 1; }); assert(told && !started && !users && !services && !up); return clock_-began;
+    using namespace blue; story=s; refuse=r; fails=f; visits=0; stage=0; line=false; best=code=0; starts=0; channels.clear(); memset(&net,0,sizeof net); net.port=52100; strcpy(net.id,"id-1"); strcpy(net.mac,"02:03"); net.ip=places::ours; places::look(); net.ips=net.way=noWay ? 0 : places::way; net.all=places::all; in=out=lost=0; up=open_=false; got.clear(); records=0; asked.clear();
+    const unsigned began=clock_; unsigned told=0,connectedAt=0,lastLive=0;
+    run([&]{ return s==5 && clock_-began>2000; },[&]{
+        ++told;
+        if(noWay && clock_-began>noWay) net.ips=net.way=places::way;
+        if(moved && clock_-began>moved) net.all=77;
+    },[&]{ if(have && !net.name[0]) { strcpy(net.name,"My Car"); strcpy(net.key,"secret-key"); } return have && clock_-began>9000; },[&]{
+        if(starts<after) { connectedAt=0; return 0; }
+        if(!connectedAt) connectedAt=clock_;
+        if(clock_-connectedAt<5000) { lastLive=clock_; return 2; }
+        return 1;
+    });
+    assert(told && !started && !users && !services && !up);
+    if(lastLive) assert(clock_-lastLive>=ReturnWait && clock_-lastLive<ReturnWait+200);
+    return clock_-began;
 }
 static std::string part(std::initializer_list<int> v) { std::string s; for(int i:v) s+=(char)i; return s; }
 static bool holds(const Bytes &b,const std::string &s) { return std::string(b.begin(),b.end()).find(s)!=std::string::npos; }
@@ -84,14 +97,15 @@ int main() {
     using namespace blue;
     unsigned t=go(1);
     assert(best==Started && records==2 && credits && receipts && !lost && got==(std::vector<unsigned>{0x1d01,0xaa01,0xaa03,0x5703,0x4301}));
-    assert(t>90000 && t<130000);                         // it was there, left, and may come again for a while
+    assert(t>ReturnWait && t<ReturnWait+60000);          // four minutes to come again after the last live tick
     assert(wifiText.size()==6+4+7+4+11+5+5 && holds(wifiText,part({0,11,0,1})+"My Car") && holds(wifiText,part({0,15,0,2})+"secret-key") && holds(wifiText,part({0,5,0,3,2,0,5,0,4,6})));
     // The group with the hotspot and all addresses, the one without a way out second, the inner one is not told; then the door, the numbers and the version
     assert(places::count==3 && !strcmp(places::ours[0],"172.20.10.4") && !strcmp(places::ours[1],"10.0.0.5") && !strcmp(places::ours[2],"198.18.32.17") && places::way==2);
     assert(holds(startText,part({0,5,0,4,2}))); assert(has(startText,1) && has(startText,2) && has(startText,5) && holds(startText,part({0,16,0,3})+"172.20.10.4") && holds(startText,part({0,13,0,3})+"10.0.0.5") && !holds(startText,"198.18") && holds(startText,part({0,8,0,2,0,0,0xcb,0x84})) && holds(startText,part({0,10,0,3})+"02:03") && holds(startText,part({0,9,0,4})+"id-1") && holds(startText,"950.7.1"));
     go(6); assert(best==Started && starts==1);            // it does not offer CarPlay: it is told all the same
-    after=3; t=go(1); assert(starts==3 && channels==(Bytes{6}) && t>150000);
-    after=99; noWay=60000; t=go(1); assert(starts==9 && channels[0]==6); noWay=1u<<30; t=go(1); assert(best==Told && !starts && t>=Limit); noWay=0;      // the way comes later, or never
+    after=3; t=go(1); assert(starts==3 && channels==(Bytes{6}) && t>ReturnWait+2*StartRetry);
+    after=99; noWay=60000; t=go(1); assert(starts==RetryLimit+1 && channels==(Bytes{6}) && t>=60000+(RetryLimit+1)*StartRetry && t<Limit);
+    noWay=1u<<30; t=go(1); assert(best==Told && !starts && t>=Limit); noWay=0;      // the way comes later, or never
     after=2; moved=20000; const unsigned still=go(1); moved=0; t=go(1); assert(starts==2 && still<t); after=1;     // another address: told at once, not at the next try after=99; t=go(1); assert(best==Started && starts==9 && t>=Limit); after=1;
     have=false; t=go(1); assert(best==Wanted && t>=Limit && channels.empty()); have=true;      // no hotspot
     for(unsigned l:{667u,255u,127u,30u}) for(unsigned r:{1u<<30,150u,31u}) { largest=l; room=r; go(1); assert(best==Started && starts==1 && holds(startText,"950.7.1")); } largest=2000; room=1u<<30;     // small frames, a line that is full
@@ -109,18 +123,28 @@ int main() {
     for(const char *s:{"before: route to any .0/0 by inside the car .1, card 3","before: route to hotspot .0/24 by hotspot .1, card 4","3 routes, 2 shown","came 102, for others 104, sent on 105, thrown away 107, taken 108, no route 112","from here 204, to here 205, failed 206, open 208"}) assert(said.find(s)!=said.npos);
     assert(said.find("at our door: another .0, state 4")!=said.npos && said.find("at our door")==said.rfind("at our door"));
     // ---- the hotspot: on already, off, one that does not go on, one that says nothing
-    lastError=0; auto fresh=[](int w,int r) { using namespace hotspot; known=0; mode=-1; onSince=began=refused=nameAt=modeAt=switchAt=switches=devices=0; memset(name,0,sizeof name); wifi=w; refuses=r; toldOn=0; post.clear(); };
+    lastError=0; auto fresh=[](int w,int r) {
+        using namespace hotspot;
+        known=0; mode=-1; onSince=began=refused=nameAt=modeAt=switchAt=switches=switched=devices=restore=offAsked=0;
+        restoring=false;
+        memset(name,0,sizeof name); wifi=w; refuses=r; toldOn=toldOff=0; post.clear();
+    };
     auto wait=[](unsigned ms) { const unsigned from=clock_; while(clock_-from<ms) hotspot::step(); };
     fresh(2,0); wait(1000); assert(hotspot::ready() && !toldOn && !strcmp(hotspot::name,"My Car") && !strcmp(hotspot::key,"secret-key") && hotspot::devices==1 && !wcscmp(queueName,L"ipi_server_3C"));
     // Then the values for the report: read once each, after all that is needed
     wait(8000); assert((extra==std::vector<int>{0x402,0x30a,0x30f}) && hotspot::ready()); wait(20000); assert(extra.size()==3);
+    hotspot::restore=1; wait(3000); assert(!hotspot::restore && wifi==2 && !toldOff); // already on before the test
     fresh(0,0); wait(1500); assert(toldOn==1 && !hotspot::ready()); wait(8000); assert(hotspot::ready() && toldOn==1 && hotspot::state()==1);
-    fresh(1,1); wait(40000); assert(toldOn==2 && !hotspot::ready() && hotspot::state()==3); wifi=2; wait(8000); assert(hotspot::ready());      // by hand, later
+    hotspot::restore=1; wait(4000); assert(!hotspot::restore && wifi==0 && toldOff==1);
+    wait(20000); assert(toldOn==1 && wifi==0); // do not turn it on again during cleanup
+    fresh(1,1); wait(40000); assert(!toldOn && !hotspot::ready() && wifi==1); // leave the car's Wi-Fi network alone
+    fresh(0,1); wait(40000); assert(toldOn==2 && !hotspot::ready() && hotspot::state()==3); wifi=2; wait(8000); assert(hotspot::ready());      // by hand, later
     fresh(2,0); mute=1; wait(25000); assert(!hotspot::ready() && hotspot::state()==2);
     // The car's own page: program 2 is WLAN
     { unsigned *l=pageMemory[0]+1; l[0x80/4]=3; auto *w=(WORD*)l+(0x88+256)/2; const char *n="WLAN"; for(int i=0;i<5;i++) w[i]=(WORD)n[i];
       unsigned *q=pageMemory[1]; q[0]=0x400; q+=5; *q++=9; auto put=[&](const char *s) { *q++=(unsigned)strlen(s); auto *c=(WORD*)q; for(size_t i=0;i<strlen(s);i++) c[i]=(WORD)s[i]; q+=(strlen(s)+1)/2; }; put("Other"); put("other-key1"); *q++=0; *q++=1; *q=1; }
     pageThere=true; wait(5000); assert(hotspot::ready() && !strcmp(hotspot::name,"Other") && !strcmp(hotspot::key,"other-key1"));
-    for(const char *s:{"My Car","secret","Other","other-key","172.20","198.18"}) assert(said.find(s)==said.npos);      // none of it in the report
+    for(const char *s:{"My Car","secret","Other","other-key"}) assert(said.find(s)==said.npos); // no SSID or password
+    assert(said.find("[places]   0: a private network 172.20.10.4")!=said.npos && said.find("[bluetooth]   address 1: 172.20.10.4")!=said.npos);
     puts(said.substr(0,5000).c_str()); puts("OK");
 }

@@ -35,12 +35,13 @@ int main() {
     full=true; assert(!set(View,0) && now[View]==2); full=false;
     for(const char *bad:{"","A","ZZZZZ","\1\2\3\4\5","ADBDFA"}) { disk[L"\\a\\data\\map-view"]=bad; read(); assert(defaults()); }
     // Both the 1.0.34 settings and the former compatibility preset are migrated.
-    disk[L"\\a\\data\\map-view"]="AABAF"; read(); assert(defaults());
+    disk[L"\\a\\data\\map-view"]="AABAF"; read(); assert(now[View]==MapWithDirections && now[Side]==0 && width()==640 && now[Eta]==1 && now[Zoom]==Middle);
     disk[L"\\a\\data\\map-view"]="BBACT"; read(); assert(now[View]==MapOnly && now[Side]==1 && now[Eta]==0 && width()==800 && now[Zoom]==Middle);
     disk[L"\\a\\data\\map-view"]="DABAH"; read(); assert(now[View]==MapWithDirections && now[Side]==Top && width()==640 && now[Zoom]==7);
     // Explicit Auto and 640 x 480 choices saved by this version survive a restart.
     assert(set(Side,0) && set(Size,0)); read(); assert(now[Side]==0 && width()==640 && disk[L"\\a\\data\\map-view"]=="AABAH2");
-    disk[L"\\a\\data\\map-view"]="AABAF"; read(); assert(defaults());
+    disk[L"\\a\\data\\map-view"]="AABAF"; read(); assert(now[Side]==0 && width()==640);
+    assert(set(Side,Top) && set(Size,DefaultSize) && defaults());
     // The zoom: nothing before the first picture, then slowly, again in the next session, also when the clock of the radio starts over
     assert(set(Zoom,3)); restart(); assert(!due(0,5) && sent(100,20000)=="1@0 1@1200 1@2400 3@6000 3@6600 "); assert(sent(30000,5000)=="");
     // Changing the target while connected sends just the difference; returning to the middle reverses the old steps.
@@ -48,8 +49,16 @@ int main() {
     assert(set(Zoom,5) && sent(38000,2000)=="2@0 ");
     assert(set(Zoom,7)); restart(); assert(sent(0xfffff000u,20000)=="1@0 1@1200 1@2400 2@6000 2@6600 ");
     assert(set(Zoom,8)); assert(due(1,30000)==Nearer); zoomResult(Nearer,false);
-    assert(zoomSent==7 && due(1,30599)==Idle && due(1,30600)==Nearer); zoomResult(Nearer,true);
-    assert(zoomSent==8 && due(1,31200)==Idle);
+    assert(zoomAcknowledged==7 && due(1,30599)==Idle && due(1,30600)==Nearer); zoomStarted(Nearer);
+    assert(zoomAcknowledged==7 && !due(1,32000));
+    assert(set(Zoom,7)); zoomResult(Nearer,false); assert(!due(1,33000) && zoomAcknowledged==7);
+    assert(set(Zoom,8) && due(1,34000)==Nearer); zoomStarted(Nearer); zoomResult(Nearer,true);
+    assert(zoomAcknowledged==8 && due(1,34600)==Idle);
+    assert(set(Zoom,9) && due(1,35000)==Nearer); zoomStarted(Nearer); zoomTimeout();
+    assert(set(Zoom,7) && !due(1,40000) && zoomUnknown);
+    sceneRequested(); assert(!due(1,43000)); sceneResult(false,43000); assert(!due(1,50000));
+    sceneRequested(); sceneResult(true,51000);
+    assert(zoomAcknowledged==Middle && !due(1,56999) && due(1,57000)==Nearer);
     assert(set(Side,1) && std::string(url()).find("maneuverLayout=leftAligned")!=std::string::npos);
     assert(set(Side,Top) && set(Eta,1) && set(Zoom,7)); restart();
     assert(sent(100,12000)=="1@0 1@1200 1@2400 2@6000 2@6600 ");

@@ -7,7 +7,7 @@ static std::string said; void ihu_log(const wchar_t *f,...) { wchar_t b[300]; st
 static std::vector<unsigned char> mem(0x110000); static bool there=true,may=true; static int at_,puts_;
 static HANDLE snap(DWORD,DWORD) { at_=0; return (HANDLE)2; } static BOOL shut(HANDLE) { return 1; } static BOOL proc(HANDLE,void *v) { auto &p=*(programs::Process*)v; assert(p.size==sizeof p); if(at_>1 || (at_==1 && !there)) return 0; wcscpy(p.exe,at_?L"dipo.exe":L"NK.EXE"); p.id=60+at_++; return 1; }
 static HANDLE opened(DWORD,BOOL,DWORD id) { assert(id==61); return (HANDLE)61; } static BOOL rd(HANDLE h,const void *a,void *to,DWORD n,DWORD *g) { assert(h==(HANDLE)61); if(!there) return 0; memcpy(to,&mem[(size_t)a],n); *g=n; return 1; }
-static BOOL wr(HANDLE h,void *a,const void *from,DWORD n,DWORD *g) { assert(h==(HANDLE)61 && ((size_t)a==0xd03f9 && n==1 || (size_t)a==0xe1034 && n==4)); if(!may || !there) return 0; memcpy(&mem[(size_t)a],from,n); *g=n; ++puts_; return 1; }
+static BOOL wr(HANDLE h,void *a,const void *from,DWORD n,DWORD *g) { assert(h==(HANDLE)61 && ((size_t)a==0xd03f9 && n==1 || ((size_t)a==0xe1034 || (size_t)a==0xe1134) && n==4)); if(!may || !there) return 0; memcpy(&mem[(size_t)a],from,n); *g=n; ++puts_; return 1; }
 static LONG (*handler)(void**); static void *add(DWORD,LONG(*f)(void**)) { handler=f; return (void*)f; }
 void *GetProcAddressW(HANDLE,const wchar_t *n) { const std::pair<std::wstring,void*> f[]={{L"ReadProcessMemory",(void*)rd},{L"WriteProcessMemory",(void*)wr},{L"OpenProcess",(void*)opened},{L"CreateToolhelp32Snapshot",(void*)snap},{L"CloseToolhelp32Snapshot",(void*)shut},{L"Process32First",(void*)proc},{L"Process32Next",(void*)proc},{L"AddVectoredExceptionHandler",(void*)add}}; for(auto &x:f) if(x.first==n) return x.second; assert(!"a name"); return 0; }
 int main() {
@@ -31,7 +31,16 @@ int main() {
       shown=0; label(); assert(!is() && !named && turn==3); label(); assert(turn==3 && puts_==w+3);
       shown=1; label(); mem[0xe100c]=1; set(0xe1034,3); label(); shown=0; label(); assert(is()==3); mem[0xe100c]=0;          // it has its own phone now: not ours to clear
       set(0xe1034,0); shown=1; for(int i=0;i<200;i++) { set(0xe1034,0); label(); } assert(!is() && !named); shown=0; label();   // it does not want to
-      may=false; shown=1; label(); assert(!named && !is()); may=true; shown=0; label(); shown=1; label(); assert(is()==5); onCrash(0); assert(!is()); over=0; named=0; shown=0; renamed=0;
+      may=false; shown=1; label(); assert(!named && !is()); may=true; shown=0; label(); shown=1; label(); assert(is()==5);
+      // A native session took over the label since the last poll. The crash must leave its value alone.
+      mem[0xe100c]=1; onCrash(0); assert(is()==5); over=0; mem[0xe100c]=0;
+      set(0xe1034,3); onCrash(0); assert(is()==3); over=0; set(0xe1034,0); label();
+      assert(is()==5); onCrash(0); assert(!is()); over=0; named=0; shown=0; renamed=0;
+      // A different face object has its own label, even during a normal shutdown.
+      shown=1; label(); assert(is()==5 && named); const int before=puts_;
+      set(0xd087c,0xe1100); set(0xe1134,5); shown=0; label();
+      unsigned other; memcpy(&other,&mem[0xe1134],4);
+      assert(other==5 && is()==5 && !named && puts_==before); set(0xd087c,0xe1000);
       set(0xe1034,5); s=0; drop(); repair(); assert(!is()); drop(); set(0xe1034,5); mem[0xe100c]=1; repair(); assert(is()==5); mem[0xe100c]=0; set(0xe1034,0); drop(); }
     // Left on by a run that was killed; the radio's own use for a moment is not touched
     s=1; repair(); assert(!s); drop(); wanted=0; over=1; run(0); assert(handler && !s); puts(said.c_str()); puts("OK");

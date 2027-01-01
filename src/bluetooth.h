@@ -13,6 +13,7 @@
 namespace blue {
 using U=unsigned; using u8=unsigned char;
 enum : U { Ours=0x53435031, Frame=0x7db, Credits=7, Security=0x12, Uuid=0x12, Services=2, Limit=900000 };
+enum : U { ReturnWait=240000, StartRetry=30000, JoinedRetry=60000, RetryLimit=20 };
 enum Kind { Asks=1, Open=2, Closed=4, Data=5 };           // of the library's events
 enum Step { Starting=1, Waiting, Opened, Answers, Known, Trusted, Wanted, Told, Started };
 static U best,code;                                       // how far a phone came; the car's error
@@ -240,7 +241,7 @@ static void lead(bool ready,int at) {
         if(net.way && !toldWay && !lived && restarts<3) { ++restarts; ihu_log(L"[bluetooth] our addresses are others now: the services are made anew"); down(); return; }
         ihu_log(L"[bluetooth] our addresses are others now"); tellStart(); return;
     }
-    if(startedAt && !lived && (int)(t-startedAt)>(at ? 60000 : 30000) && tries_<20) { ++tries_; if(channelOf(tries_)!=toldChannel) tellWifi(); tellStart(); }
+    if(startedAt && !lived && (int)(t-startedAt)>(int)(at ? JoinedRetry : StartRetry) && tries_<RetryLimit) { ++tries_; if(channelOf(tries_)!=toldChannel) tellWifi(); tellStart(); }
 }
 static void messages(const u8 *p,U n) {
     if(n>sizeof text-textSize) { textSize=0; if(n>sizeof text) return; }
@@ -347,6 +348,7 @@ static void handle(const Event &v) {
 template<class Stop,class Tell,class Ready,class There> static void run(Stop stop,Tell told,Ready ready,There there) {
     static Event v;
     U began=GetTickCount(); const U first=began; U closedAt=0,tries=0,lostSeen=0; bool was=false;
+    restarts=0;
     best=Starting; told();
     if(library()) {
         while(!stop() && GetTickCount()-began<Limit) {
@@ -358,8 +360,9 @@ template<class Stop,class Tell,class Ready,class There> static void run(Stop sto
             was=open_;
             const int at=there();
             pump(); tick(); lead(ready(),at); told();
-            if(best>=Started && !lived && !at && tries_>=20) { ihu_log(L"[bluetooth] the phone did not come to the receiver, giving up"); break; }
-            if(at==2) { began=GetTickCount()-Limit+240000; closedAt=0; }    // when it has left, it may come again for so long
+            if(best>=Started && !lived && !at && tries_>=RetryLimit && startedAt &&
+               (int)(GetTickCount()-startedAt)>=(int)StartRetry) { ihu_log(L"[bluetooth] the phone did not come to the receiver, giving up"); break; }
+            if(at==2) { began=GetTickCount()-Limit+ReturnWait; closedAt=0; }    // when it has left, it may come again for so long
             if(open_ && best>=Answers && best<Wanted && (int)(GetTickCount()-heardAt)>45000) { ihu_log(L"[bluetooth] the phone says nothing more"); break; }
             if(closedAt && at!=2 && (int)(GetTickCount()-closedAt)>10000) down();    // made anew: whether it goes on listening is not known
             Sleep(50);

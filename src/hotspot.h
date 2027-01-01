@@ -28,7 +28,7 @@ static volatile U onSince,began,refused;                  // refused: it was tol
 static volatile U restore,offAsked;                       // restore: put it back if we switched it on
 static U reads,readAt;
 static U question,nameAt,modeAt,switchAt,switches,switched;
-static bool opened,useless;
+static bool opened,useless,restoring;
 static U word(const u8 *p) { return p[0]|p[1]<<8|p[2]<<16|(U)p[3]<<24; }
 static bool library() {
     HANDLE s=LoadLibraryW(L"NStandardLib.dll"),i=LoadLibraryW(L"IPILib.dll");
@@ -86,7 +86,7 @@ static void answered(const u8 *m,U n) {
         if(now==2 && mode!=2) onSince=mode<0 ? t-60000 : t;
         mode=now;
         if(now==2) refused=0;
-        if(now!=2 && offAsked) restore=0;
+        if(now!=2 && restoring && restore && (offAsked || t-switchAt>=2000)) restore=0;
     } else if(command==Name) {
         static char a[34],b[66]; static bool told;
         if(!good || size<0x70) { if(!told) ihu_log(L"[hotspot] its name is not told: result %d, kind %x, %u bytes",(int)word(m+10),word(m+26),size); told=true; return; }
@@ -171,13 +171,15 @@ static void step() {
     const U t=GetTickCount();
     if(!began) began=t|1;
     if(!opened && !useless) opened=openBox();
-    if(restore && (!switched || mode!=2)) restore=0;
+    if(restore && !restoring) { restoring=true; modeAt=0; }
+    if(restoring && restore && !switched) restore=0;
     if(opened && !__atomic_load_n(&asking,__ATOMIC_ACQUIRE)) {
         int q=-1;
-        if(restore && switched && mode==2) { if(!offAsked) { q=3; offAsked=1; switchAt=t; } }
-        else if(!restore && !switched && mode==0 && switches<2 && (!switches || t-switchAt>15000)) { q=2; switched=1; ++switches; switchAt=t; modeAt=t-1000; }
-        else if(!restore && !switched && mode==1 && switches<2 && !kept) { kept=1; ihu_log(L"[hotspot] the car's Wi-Fi is in a network: the hotspot is left off"); }
-        if(q<0 && (!modeAt || (int)(t-modeAt)>(mode==2 ? 10000 : 2000))) { q=1; modeAt=t|1; }
+        if(restoring) {
+            if(restore && switched && mode==2 && !offAsked) { q=3; offAsked=1; switchAt=t; modeAt=0; }
+        } else if(mode==0 && switches<2 && (!switches || t-switchAt>15000)) { q=2; switched=1; ++switches; switchAt=t; modeAt=t-1000; }
+        else if(mode==1 && !kept) { kept=1; ihu_log(L"[hotspot] the car's Wi-Fi is in a network: the hotspot is left off"); }
+        if(q<0 && (!modeAt || (int)(t-modeAt)>(restoring ? 1000 : mode==2 ? 10000 : 2000))) { q=1; modeAt=t|1; }
         if(q<0 && (!nameAt || (int)(t-nameAt)>5000)) { q=0; nameAt=t|1; }
         // Last, when all that is needed is there: a question that is never answered would hold up the others
         if(q<0 && known && mode==2 && reads<Mores && (!readAt || (int)(t-readAt)>1000)) { q=(int)(Read+reads++); readAt=t|1; }

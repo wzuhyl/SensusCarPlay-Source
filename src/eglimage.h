@@ -18,10 +18,11 @@ static void disable(const wchar_t *why) {
 }
 // Homebrew distinguishes SGX and RGX by the display driver in the ROM.
 // RGX alone does not identify the pixmap ABI. Record the module build for
-// comparison between radios and guard the first call into the driver.
+// comparison between radios and guard every new set of unverified imports.
 static wchar_t marker[320];
 static HANDLE markerFile;
-static enum { New, Trying, Passed } trial;
+static enum { New, Trying } trial;
+static unsigned interrupted; // keep the previous run's count across decoder restarts and new buffers
 static void begin(const wchar_t *base) {
     check::path(marker,base,L"eglimage-try");
     const DWORD rgx=GetFileAttributesW(L"\\Windows\\DDI_RGX.dll");
@@ -42,13 +43,15 @@ static bool startTrial() {
     // trial, including the single byte written by earlier builds.
     HANDLE h=CreateFileW(marker,GENERIC_READ|GENERIC_WRITE,0,0,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
     if(h==INVALID_HANDLE_VALUE) { disable(L"cannot open import marker"); return false; }
-    const DWORD previous=GetFileSize(h,0);
+    const DWORD saved=GetFileSize(h,0);
+    const unsigned previous=saved>interrupted ? saved : interrupted;
     if(previous>=2) {
         CloseHandle(h);
         disable(previous==2 ? L"two consecutive imports interrupted" : L"invalid import marker");
         return false;
     }
-    if(previous) ihu_log(L"[video] retrying EGLImage after interrupted import");
+    if(previous && !interrupted) ihu_log(L"[video] retrying EGLImage after interrupted import");
+    interrupted=previous;
     DWORD n=0;
     if(!WriteFile(h,"11",previous+1,&n,0) || n!=previous+1 || !FlushFileBuffers(h)) {
         CloseHandle(h);
@@ -60,13 +63,21 @@ static bool startTrial() {
     trial=Trying;
     return true;
 }
-static void finishTrial(bool passed) {
-    if(trial!=Trying) return; // A verified import stays passed for the life of the app.
+static void finishTrial() {
+    if(trial!=Trying) return;
     if(!CloseHandle(markerFile) || !DeleteFileW(marker)) {
         disable(L"cannot clear import marker");
-        passed=false;
     }
-    trial=passed ? Passed : New;
+    markerFile=0;
+    trial=New;
+}
+static bool verified() {
+    bool any=false;
+    for(const auto &i:images) if(i.handle) {
+        if(i.checks<2) return false;
+        any=true;
+    }
+    return any;
 }
 // The decoder calls this only after drain(), with no GL texture still bound to an image.
 static void clear() {
@@ -75,7 +86,7 @@ static void clear() {
         i={};
     }
     display=0; order=0;
-    finishTrial(false); // clean stop, including an inconclusive probe
+    finishTrial(); // clean stop, including an inconclusive probe
 }
 static Image *acquire(HANDLE gl,const Motion::Frame &f) {
     static HANDLE egl=LoadLibraryW(L"libEGL.dll");
@@ -94,11 +105,11 @@ static Image *acquire(HANDLE gl,const Motion::Frame &f) {
     display=d;
     for(auto &i:images) {
         if(i.handle && i.address!=f.y) continue;
+        if(i.checks<2 && !startTrial()) return nullptr;
         if(!i.handle) {
             // Four consecutive NV12 bytes per texel, including the padded luma slice.
             const U pixmap[]={f.pitch/4,f.rows*3/2,2,(U)(size_t)f.y};
             const int preserve[]={0x30D2,1,0x3038};
-            if(!startTrial()) return nullptr;
             i.handle=make(d,nullptr,0x30B0,pixmap,preserve);
             if(!i.handle) return nullptr;
             i.address=f.y;

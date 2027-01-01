@@ -30,16 +30,9 @@ static bool load(unsigned char (&to)[Count],bool &present) {
     CloseHandle(h);
     if(!ok) return false;
     for(unsigned i=0;i<Count;i++) to[i]=got[i]>='A' && got[i]-'A'<=(int)Most[i] ? (unsigned char)(got[i]-'A') : Usual[i];
-    // The earlier five-byte file used Auto and 640 x 480 as defaults. Move those to
-    // the new defaults once, keeping the other saved choices. The old AMap preset
-    // always placed the directions at the top and had its own saved resolution.
-    if(n==Count) {
-        if(got[View]=='D') { to[View]=MapWithDirections; to[Side]=Top; }
-        else {
-            if(!to[Side]) to[Side]=Top;
-            if(!to[Size]) to[Size]=DefaultSize;
-        }
-    }
+    // A five-byte file may contain explicit Auto and 640 x 480 choices. Preserve
+    // them on upgrade. Only the removed AMap preset needs a view/side migration.
+    if(n==Count && got[View]=='D') { to[View]=MapWithDirections; to[Side]=Top; }
     return true;
 }
 static void read() {
@@ -99,27 +92,38 @@ static const char *url() {
 // or too fast are lost (CrEaK/mh2p-cluster).
 enum : unsigned { First=6000, Pace=600, RefreshPace=1200, Refreshes=3, MaxFailures=3 };
 enum : unsigned { Idle=0, Refresh=1, Nearer=2, Further=3 };
-static unsigned firstAt,lastStep,lastRefresh,refreshes,zoomSent=Middle,targetSeen=Middle,failures;
-static bool begun,stepAttempted;
+static unsigned firstAt,lastStep,lastRefresh,refreshes,zoomAcknowledged=Middle,targetSeen=Middle,failures,pendingStep;
+static bool begun,stepAttempted,zoomUnknown,scenePending;
 static void restart() {
-    begun=stepAttempted=false;
-    refreshes=failures=0;
-    zoomSent=targetSeen=Middle;
+    begun=stepAttempted=zoomUnknown=scenePending=false;
+    refreshes=failures=pendingStep=0;
+    zoomAcknowledged=targetSeen=Middle;
 }
-static void sceneChanged(bool newScene,unsigned t) {
+static void sceneRequested() {
     // A deliberate layout request replaces the remaining initial re-assertions.
     if(begun) refreshes=Refreshes;
-    if(newScene && begun) { firstAt=t; zoomSent=Middle; stepAttempted=false; failures=0; }
+    scenePending=true;
+    pendingStep=0;
 }
-// The step is only recorded if it was sent. The app that draws the map may still ignore it.
-static void zoomResult(unsigned action,bool sent) {
-    if(!sent) { ++failures; return; }
+static void sceneResult(bool accepted,unsigned t) {
+    scenePending=false;
+    zoomUnknown=!accepted;
+    if(accepted) { firstAt=t; zoomAcknowledged=Middle; stepAttempted=false; failures=0; }
+}
+static void zoomStarted(unsigned action) { pendingStep=action; }
+// A relative command with no reply may already have changed the scale. Retrying or
+// sending an inverse step would compound that uncertainty. Wait for a new scene or stream.
+static void zoomTimeout() { pendingStep=0; zoomUnknown=true; }
+// Count only steps the phone acknowledges. Its navigation app may still ignore a step.
+static void zoomResult(unsigned action,bool accepted) {
+    pendingStep=0;
+    if(!accepted) { ++failures; return; }
     failures=0;
-    if(action==Nearer && zoomSent<Most[Zoom]) ++zoomSent;
-    if(action==Further && zoomSent) --zoomSent;
+    if(action==Nearer && zoomAcknowledged<Most[Zoom]) ++zoomAcknowledged;
+    if(action==Further && zoomAcknowledged) --zoomAcknowledged;
 }
 // After the first picture, repeat the compatible layout at most three times, spaced out.
-// Live zoom changes use the difference from the last successfully transmitted step.
+// Live zoom changes use the difference from the last acknowledged step.
 static unsigned due(unsigned pictures,unsigned t) {
     if(!pictures) return Idle;
     if(!begun) {
@@ -132,9 +136,10 @@ static unsigned due(unsigned pictures,unsigned t) {
         return Refresh;
     }
     if(targetSeen!=now[Zoom]) { targetSeen=now[Zoom]; failures=0; }
-    if(zoomSent==targetSeen || failures>=MaxFailures || t-firstAt<First || (stepAttempted && t-lastStep<Pace)) return Idle;
+    if(scenePending || pendingStep || zoomUnknown || zoomAcknowledged==targetSeen || failures>=MaxFailures ||
+       t-firstAt<First || (stepAttempted && t-lastStep<Pace)) return Idle;
     lastStep=t;
     stepAttempted=true;
-    return targetSeen>zoomSent ? Nearer : Further;
+    return targetSeen>zoomAcknowledged ? Nearer : Further;
 }
 }

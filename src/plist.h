@@ -40,6 +40,8 @@ public:
         return true;
     }
     Ref root() const { return d ? object(root_) : Ref{0}; }
+    bool dictionary(Ref r) const { unsigned n,at; return body(r,0xd,n,at); }
+    bool array(Ref r) const { unsigned n,at; return body(r,0xa,n,at); }
     unsigned items(Ref r) const { unsigned n,at; return body(r,0xa,n,at) ? n : 0; }
     Ref item(Ref r,unsigned i) const { unsigned n,at; return body(r,0xa,n,at) && i<n ? object(be(at+i*refSize,refSize)) : Ref{0}; }
     bool is(Ref r,const char *text) const {

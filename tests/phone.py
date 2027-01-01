@@ -11,6 +11,7 @@ from cryptography.exceptions import InvalidTag
 import re
 host, work = sys.argv[1:3]
 zoom = bool(os.environ.get('CLUSTER_ZOOM'))
+recovery = bool(os.environ.get('RECOVER_EVENTS'))
 map_url = 'maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no'
 map_size = '800x600' if zoom else '960x720'
 HOME, KIND = ('127.0.0.1', socket.AF_INET) if os.environ.get('FOUR') else ('::1', socket.AF_INET6)    # FOUR: over IPv4, as through the car's hotspot
@@ -124,17 +125,23 @@ def config(height, body=b'', x=0):
 def stream(port, z, id, size, spoil=False):
     s = socket.create_connection((HOME, port)); key = ChaCha20Poly1305(hkdf(z, f'DataStream-Salt{id}', 'DataStream-Output-Encryption-Key'))
     box, pics = picture(size); head = lambda n, op: struct.pack('<IB', n, op)+os.urandom(123)
-    b = head(len(box)-8, 1)+box[8:] if spoil else config(856, box[8:])
-    for i, p in enumerate(pics):
-        h = head(len(p)+16, 0); c = key.encrypt(struct.pack('<IQ', 0, i), p, h)
-        if spoil: b += h+bytes(16)+c[16:]
-        b += h+c
-        if i == 2: b += head(0, 2)
-    for i in range(0, len(b), 1500): s.sendall(b[i:i+1500])
-    return s, len(pics)
+    seq = 0
+    def send_pictures(prefix=b''):
+        nonlocal seq
+        b = prefix
+        for i, p in enumerate(pics):
+            h = head(len(p)+16, 0); c = key.encrypt(struct.pack('<IQ', 0, seq), p, h); seq += 1
+            if spoil: b += h+bytes(16)+c[16:]
+            b += h+c
+            if i == 2: b += head(0, 2)
+        for i in range(0, len(b), 1500): s.sendall(b[i:i+1500])
+    send_pictures(head(len(box)-8, 1)+box[8:] if spoil else config(856, box[8:]))
+    return s, len(pics), send_pictures
 if zoom:
     with open(work+'/data/map-view', 'wb') as settings:
         settings.write(b'DABCH')   # the former AMap preset with 800x600, migrated to the standard scene, two steps closer
+try: os.remove(work+'/data/radio-tile')
+except FileNotFoundError: pass
 prog = subprocess.Popen([host, work+'/data', '60'], stdout=subprocess.PIPE, text=True)
 try:
     port = 0
@@ -210,28 +217,49 @@ try:
     assert commands[1] == map_theme(bool(zoom)) and commands[4:] == main_theme(bool(zoom))
     assert commands[2]['params'] == {'uuid': d[111]['uuid'], 'viewAreaIndex': 0, 'animationDurationMillis': 0, 'adjacentViewAreas': []}
     map_replies = set()
-    def acknowledge(headers):
+    def acknowledge(headers, status=200):
         seq = headers['CSeq']
         map_replies.add(int(seq))
-        e.send(f"RTSP/1.0 200 OK\r\nCSeq: {seq}\r\n\r\n".encode())
+        e.send(f"RTSP/1.0 {status} Reply\r\nCSeq: {seq}\r\n\r\n".encode())
     for _, headers, _ in said:
         acknowledge(headers)
     e.ask('POST', '/command', {'type': 'x'})
-    s1, n1 = stream(m['dataPort'], z, big, f'{canvas}x856')
+    # Another verified control line can inspect the receiver, but it cannot mutate
+    # the currently owned streams or playback state.
+    other = Line(port)
+    verify(other, car)
+    other.ask('SETUP', '/1', {'streams': [{'type': 110, 'streamConnectionID': 42}]}, 455)
+    other.ask('TEARDOWN', '/1', {'streams': [{'type': 110}]}, 455)
+    other.ask('RECORD', '/1', want=455)
+    other.ask('POST', '/command', {'type': 'duckAudio'}, 455)
+    other.ask('POST', '/feedback', want=455)
+    other.s.close()
+    s1, main_frames, send_main = stream(m['dataPort'], z, big, f'{canvas}x856')
+    n1 = main_frames
+    def layout(height):
+        s1.sendall(config(height))
+        send_main()
+        return main_frames
     said = []
     deferred = []
     expected_theme = main_theme(not zoom) + [map_theme(not zoom)]
-    changed_theme = []
-    while len(said) < 12 or len(changed_theme) < 3:
+    changed_theme, accepted_theme = [], []
+    refused_appearance = False
+    while len(said) < 12 or len(accepted_theme) < 3:
         _, headers, body = e.message()
         cmd = plistlib.loads(body)
         if cmd['type'] in ('setNightMode', 'uiAppearanceUpdate'):
             changed_theme.append(cmd)
-            acknowledge(headers)
+            if zoom and cmd == expected_theme[1] and not refused_appearance:
+                refused_appearance = True
+                acknowledge(headers, 400)
+            else:
+                accepted_theme.append(cmd)
+                acknowledge(headers)
         else:
             deferred.append(int(headers['CSeq']))
             said.append(cmd)
-    assert changed_theme == expected_theme, changed_theme
+    assert changed_theme == expected_theme + ([expected_theme[1]] if zoom else []), changed_theme
     at = lambda b: (b[1], b[2] | b[3] << 8, b[4] | b[5] << 8)
     touches = [x['hidReport'] for x in said if x['type'] == 'hidSendReport' and x['uuid'] == '2a2a2a2a' and len(x['hidReport']) == 12]
     # The first finger alone, exactly as before: reports where the second one is not down and at the origin.
@@ -243,12 +271,12 @@ try:
     keys = [x['hidReport'] for x in said if x['type'] == 'hidSendReport' and x['uuid'] == '2a2a2a2c']; assert keys == [b'\3', b'\0', b'\4', b'\0', b'\5', b'\0'], keys
     m = l.ask('SETUP', '/1', {'streams': [{'type': 111, 'streamConnectionID': 7}, {'type': 100, 'audioType': 'media', 'audioFormat': 0x800, 'streamConnectionID': 9}, {'type': 130}]})['streams']
     assert [x['type'] for x in m] == [111, 100] and m[1]['streamConnectionID'] == 9
-    s2, n2 = stream(m[0]['dataPort'], z, 7, map_size, spoil=True)
-    def next_map_command():
+    s2, n2, _ = stream(m[0]['dataPort'], z, 7, map_size, spoil=True)
+    def next_map_command(status=200):
         head, headers, body = e.message()
         assert head == 'POST /command RTSP/1.0'
         cmd = plistlib.loads(body)
-        acknowledge(headers)
+        acknowledge(headers, status)
         assert cmd['params']['uuid'] == d[111]['uuid'], cmd
         return cmd
     for _ in range(3):
@@ -256,6 +284,8 @@ try:
         assert next_map_command() == map_theme(not zoom)
         assert next_map_command() == commands[2]
     if zoom:
+        # A refused step is retried in the same direction; it cannot advance the acknowledged scale.
+        assert next_map_command(400) == {'type': 'changeMapZoomLevel', 'params': {'uuid': d[111]['uuid'], 'zoomDirection': 0}}
         for _ in range(2):
             assert next_map_command() == {'type': 'changeMapZoomLevel', 'params': {'uuid': d[111]['uuid'], 'zoomDirection': 0}}
         # Returning the slider to standard reverses those steps without re-opening the map scene.
@@ -268,17 +298,24 @@ try:
     if tile:
         uuid = d[110]['uuid']
         scenario = os.getenv('LIVE_TILE')
-        def update(index):
-            head, headers, body = e.message()
-            assert head == 'POST /command RTSP/1.0'
-            assert plistlib.loads(body) == {'type': 'updateViewArea', 'params': {
-                'uuid': uuid, 'viewAreaIndex': index, 'adjacentViewAreas': [1-index], 'animationDurationMillis': 10}}
-            return int(headers['CSeq'])
         def reply(seq=None, status=200):
             cseq = '' if seq is None else f'CSeq: {seq}\r\n'
             e.send(f"RTSP/1.0 {status} Reply\r\n{cseq}\r\n".encode())
-        def sync():
-            e.ask('POST', '/command', {'type': 'x'})  # the reply was read before the next press
+        def update(index, allow_key=False):
+            while True:
+                head, headers, body = e.message()
+                assert head == 'POST /command RTSP/1.0'
+                cmd = plistlib.loads(body)
+                seq = int(headers['CSeq'])
+                if allow_key and cmd == {'type': 'forceKeyFrame', 'params': {'uuid': uuid}}:
+                    reply(seq)
+                    continue
+                assert cmd == {'type': 'updateViewArea', 'params': {
+                    'uuid': uuid, 'viewAreaIndex': index, 'adjacentViewAreas': [1-index], 'animationDurationMillis': 10}}, cmd
+                return seq
+        def settle():
+            e.ask('POST', '/command', {'type': 'x'})
+            time.sleep(.15)  # the simulated renderer also has to see the new picture
         def request(params):
             l.ask('POST', '/command', {'type': 'requestViewArea', 'params': params})
         # The radio moved to its tile with both streams running and both fingers down.
@@ -293,39 +330,58 @@ try:
         for i in range(deferred[0], first):
             if i != deferred[1] and i not in map_replies: reply(None, 400 if i == deferred[0] else 200)
         if scenario == 'geometry':
-            s1.sendall(config(505))                   # changed rectangle, unchanged coded dimensions
+            n1 += layout(505)                         # changed rectangle, unchanged coded dimensions, no ACK
             time.sleep(2.8)
         else:
             reply()                                   # the phone omits CSeq
-            s1.sendall(config(504))
-        sync()
+            n1 += layout(504)
+        settle()
         request({'uuid': d[111]['uuid'], 'viewAreaIndex': 0})
         request({'uuid': uuid})
         request({'uuid': uuid, 'viewAreaIndex': 9})
         request({'uuid': uuid, 'viewAreaIndex': 0})
         reply(update(0))
-        s1.sendall(config(856))
-        sync()
+        n1 += layout(856)
+        settle()
+        # CN returns to its own app page; the host asserts the radio did not change its rectangle.
         request({'uuid': uuid, 'viewAreaIndex': 1})
+        settle()
+        # A later swipe by the radio is a separate, real resize.
+        open(work+'/data/radio-tile', 'w').close()
         last = update(1)
         if scenario == 'early':
-            s1.sendall(config(504))
             reply(last)
-            reply(update(0))                          # cancelled Home returns to the real layout
-            s1.sendall(config(856))
-            sync()
-        elif scenario in ('timeout', 'silent'):
-            s1.sendall(config(504, x=float('nan')) + config(504, x=1))
-            restore = update(0)                       # one recovery attempt, even if the radio stays small
-            reply()                                   # late success belongs to the shrink
-            if scenario == 'timeout':
-                reply(restore)
-            else:
-                time.sleep(2.8)                       # no recovery reply either
-                s1.sendall(config(856))               # late confirmation resumes full-screen touch
-            sync()
+            n1 += layout(504)
+            settle()
+            # The phone follows an early expansion, but the radio cancels it this time.
+            request({'uuid': uuid, 'viewAreaIndex': 0})
+            reply(update(0))
+            n1 += layout(856)
+            reply(update(1, allow_key=True))          # recover the actual tile, not the requested whole screen
+            n1 += layout(504)
+            settle()
         else:
-            reply(last, 400)                          # stay on the original layout, no retries
+            if scenario == 'timeout':
+                reply(last)                            # ACK with the old (whole) VideoConfig still in force
+            elif scenario == 'silent':
+                s1.sendall(config(504, x=float('nan')) + config(504, x=1))  # no ACK, invalid geometry
+            elif scenario == 'render':
+                reply(last)
+                n1 += layout(504)                      # picture arrives but the renderer stays on the old layout
+            elif scenario == 'no-frame':
+                reply(last)
+                s1.sendall(config(504))                # geometry alone is insufficient
+            else:
+                reply(last, 400)                       # the phone explicitly refuses the real shrink
+            restore = update(0, allow_key=True)         # bounded recovery to a known whole picture
+            if scenario == 'silent':
+                reply()                               # late success belongs to the original shrink
+                n1 += layout(856)                     # recovery itself has no ACK
+                time.sleep(2.8)
+            else:
+                reply(restore)
+                n1 += layout(856)
+            settle()
     assert l.ask('POST', '/feedback') == {'streams': [{'type': 100, 'sampleRate': 44100}]}
     # Music: two channels, highest byte first. The third packet is lost, the fifth comes twice.
     def sound(port, id, n, seq, value, count):
@@ -352,7 +408,44 @@ try:
     l.ask('POST', '/command', {'type': 'modesChanged', 'params': {'resources': [{'resourceID': 1, 'entity': 1}, {'resourceID': 2, 'entity': 2, 'permanentEntity': 1}]}})
     l.ask('POST', '/command', {'type': 'duckAudio', 'params': {'durationMs': 250, 'volume': -14.5}}); l.ask('POST', '/command', {'type': 'unduckAudio', 'params': {'durationMs': 250}}); l.ask('POST', '/command', {'type': 'duckAudio', 'params': {'durationMs': -3, 'volume': -900}}); l.ask('POST', '/command', {'type': 'duckAudio'})
     l.ask('POST', '/command', {'type': 'modesChanged', 'params': {'long': 'y'*40000}}); l.ask('TEARDOWN', '/1', {'streams': [{'type': 100}]}); assert l.ask('POST', '/feedback') == b''
-    l.ask('TEARDOWN', '/1', {}); l.s.close(); time.sleep(.3)
+    if recovery:
+        def closed(line):
+            line.s.settimeout(3)
+            try: assert not line.s.recv(1)
+            except ConnectionResetError: pass
+            line.s.close()
+        # The timing thread is still answering on the old port. Losing the event channel must
+        # nevertheless end the session, and a new verified connection must be able to take over.
+        e.s.close()
+        closed(l)
+        def connect_owner(main=False):
+            line = Line(port)
+            secret = verify(line, car)
+            setup = line.ask('SETUP', '/1', {'timingPort': t.getsockname()[1], 'features': ['viewAreas', 'altScreen']})
+            event = Line(setup['eventPort'])
+            event.on(hkdf(secret, 'Events-Salt', 'Events-Read-Encryption-Key'), hkdf(secret, 'Events-Salt', 'Events-Write-Encryption-Key'))
+            if main:
+                screen = line.ask('SETUP', '/1', {'streams': [{'type': 110, 'streamConnectionID': 99}]})['streams'][0]
+            line.ask('RECORD', '/1')
+            # New event encryption and CSeq numbering start from scratch.
+            for i in range(6 if main else 2):
+                head, headers, body = event.message()
+                assert head == 'POST /command RTSP/1.0' and int(headers['CSeq']) == i+1
+                event.send(f"RTSP/1.0 200 OK\r\nCSeq: {headers['CSeq']}\r\n\r\n".encode())
+            if main:
+                video, frames, _ = stream(screen['dataPort'], secret, 99, f'{canvas}x856')
+                return line,event,video,frames
+            return line,event
+        l2,e2 = connect_owner()
+        l3,e3,video,n = connect_owner(main=True)
+        closed(l2); e2.s.close()
+        assert n == main_frames
+        n1 += n
+        time.sleep(.3)
+        l3.ask('TEARDOWN', '/1', {}); l3.s.close(); video.close(); e3.s.close()
+    else:
+        l.ask('TEARDOWN', '/1', {}); l.s.close()
+    time.sleep(.3)
     # Somebody without the key gets nothing and stops nobody.
     b = Line(port); b.ask('GET', '/info'); b.s.close()
 finally:
@@ -364,29 +457,35 @@ if tile:
     assert 'status 400 CSeq present value 900' in out and 'CSeq invalid' in out
     assert 'status 400 CSeq absent' in out and f'matched {deferred[0]} via FIFO' in out
     assert '[view] area 0 accepted: 1' in out and 'VideoConfig canvas 748 x 856' in out
+    assert 'radio moves to tile again' in out
     if scenario == 'early':
-        assert 'ACK before HMI' in out and 'radio did not reach area 1' in out
-        assert out.count('[view] asked for area') == 4
+        assert 'ACK before HMI' in out and 'radio did not reach area 0' in out
+        assert out.count('[view] asked for area') == 5
     elif scenario == 'geometry':
-        assert 'area 1 confirmed by VideoConfig' in out and 'area 748 x 505' in out
+        assert 'area 1 confirmed by VideoConfig and picture' in out and 'area 748 x 505' in out and 'no reply, using the confirmed picture' in out
     else:
-        assert f'matched {first} via FIFO' in out and out.count('[view] area 1 accepted: 1') == 1
-    if scenario in ('timeout', 'silent'):
-        assert 'invalid rectangle' in out and out.count('requesting area 0') == 1
-        assert f'expected {restore} head {last} matched {last} via FIFO' in out
-        assert out.count('[view] asked for area') == 4
-        if scenario == 'silent':
-            assert 'full video only, touch paused' in out and 'full area restored by VideoConfig' in out
-        else:
-            assert out.count('[view] area 0 accepted: 1') == 2
+        assert f'matched {first} via FIFO' in out
+    if scenario != 'early':
+        assert out.count('[view] asked for area') == 4 and out.count('requesting area 0') == 1
+        assert 'full area restored, using full-screen video for this session' in out
+    if scenario == 'silent':
+        assert 'invalid rectangle' in out and f'expected {restore} head {last} matched {last} via FIFO' in out
+        assert 'view request timed out' in out and 'no reply, using the confirmed picture' in out
+    elif scenario in ('timeout', 'render', 'no-frame'):
+        assert 'ACK without the matching picture' in out
     elif scenario != 'early':
         assert '[view] area 1 accepted: 0' in out
+if zoom:
+    assert re.search(r'\[theme\] part 1 CSeq \d+ status 400', out)
+    assert re.search(r'\[map\] zoom CSeq \d+ status 400, acknowledged level 5', out)
 st = out.rsplit('status ', 1)[1]
-assert f'main {n1} {canvas}x856 map {n2} {map_size} broken {n2} audio 6 ended 1' in st and 'paired 1 verified 1 chip 1 session 1 offers 1 live 1 events 1' in st, st
+sessions = 3 if recovery else 1
+assert f'main {n1} {canvas}x856 map {n2} {map_size} broken {n2} audio 6 ended {sessions}' in st and f'paired 1 verified 1 chip 1 session {sessions} offers 1 live 1 events 1' in st, st
+if recovery: assert '[session] the events line closed' in out and out.count('[events] open') == 3
 p = struct.unpack('<3520h', open(work+'/data/sound', 'rb').read()[:7040]); music = lambda n: tuple(-300+1000*n+i for i in range(704))
 assert p[:1408] == music(0)+music(1) and p[1408:2112] == (0,)*704 and p[2112:3520] == music(3)+music(4) and all(x in out for x in ('borrowed from the phone: 1', 'gets its sound back: 1', 'taken from the phone: 1', 'way 2: 1', 'of the sound: 2, for good 1'))
 assert 'Private' not in out and my_id.decode() not in out
-for f, want in (('map', f'{map_size.replace("x", ",")},{n2}'), ('main', f'{canvas},856,{n1}')):
+for f, want in (('map', f'{map_size.replace("x", ",")},{n2}'), ('main', f'{canvas},856,{main_frames}')):
     n = subprocess.check_output(['ffprobe', '-v', 'error', '-count_frames', '-show_entries', 'stream=nb_read_frames,width,height', '-of', 'csv=p=0', work+f'/data/{f}.h264']).decode().strip()
     assert n == want, (f, n, want)
 print('OK')

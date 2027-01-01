@@ -26,8 +26,51 @@ static unsigned hRate(DWORD tag) { switch((tag/10)%10) { case 1: return 16000; c
 static unsigned hDev(DWORD tag) { const unsigned x=(tag-1000)/100; return x<20 ? x : x-20; }
 static std::atomic<int> named_[4],stall{-1},opened_{-1}; static std::atomic<bool> noRG; static int p_open(HANDLE *h,unsigned d,const Format *f,DWORD,DWORD,DWORD) { opened_=(int)d; if(d<4) { if(d==1 && noRG) return 1; ++named_[d]; bool ok; if(d==0 || d==3) ok=f->channels==2 && f->rate==48000; else if(d==2) ok=f->channels==1 && f->rate==24000; else ok=(f->rate==16000 || f->rate==24000) && f->channels==1 || f->rate==48000 && f->channels==2; if(!ok) return 1; *h=wh(d,f->rate,f->channels); return 0; } assert(f->channels==2 && f->bytes==f->rate*4); ++opens[d-10]; if(f->rate!=48000) return 1; *h=wh(d,f->rate,f->channels); return 0; }
 static int p_ok(HANDLE,Header*,unsigned) { return 0; } static int p_ok1(HANDLE) { return 0; }
-static std::vector<Header*> line[80]; static void player() { unsigned next[80]={0}; for(;;) { Header *h=0; unsigned d=0; { std::lock_guard<std::mutex> l(hm); const unsigned now=GetTickCount(); for(unsigned k=0;k<80;k++) if(!line[k].empty() && (int)(now-next[k])>=0) { h=line[k][0]; line[k].erase(line[k].begin()); d=k; break; } } if(h) { unsigned rate=hRate(h->reserved),ch=hCh(h->reserved); { std::lock_guard<std::mutex> l(hm); const unsigned ratio=(rate==16000||rate==24000||rate==48000) ? 48000/rate : 0; const short *p=(const short*)h->data; const size_t frames=h->length/2/(ch ? ch : 1); if(ratio>1 && (ch==1 || ch==2)) for(size_t i=0;i<frames;i++) for(unsigned k=0;k<ratio;k++) { heard.push_back(p[i*ch]); heard.push_back(ch==2 ? p[i*ch+1] : p[i*ch]); } else heard.insert(heard.end(),p,p+h->length/2); } next[d]=GetTickCount()+(h->length*500)/(rate*(ch?ch:1)); __atomic_fetch_or(&h->flags,Done,__ATOMIC_RELEASE); } else Sleep(1); } }
-static std::vector<Header*> held; static int p_write(HANDLE hnd,Header *h,unsigned) { h->reserved=(DWORD)(uintptr_t)hnd; std::lock_guard<std::mutex> l(hm); if(stall>=0 && opened_==stall) { held.push_back(h); return 0; } line[hDev(h->reserved)].push_back(h); return 0; }
+static std::vector<Header*> line[80],held;
+static std::atomic<unsigned> outputWrites[80];
+static void player() {
+    unsigned next[80]={0};
+    for(;;) {
+        bool played=false;
+        {
+            // waveOutReset must not return a header while this fake driver is still reading it.
+            std::lock_guard<std::mutex> l(hm);
+            const unsigned now=GetTickCount();
+            for(unsigned d=0;d<80;d++) if(!line[d].empty() && (int)(now-next[d])>=0) {
+                Header *h=line[d][0]; line[d].erase(line[d].begin());
+                const unsigned rate=hRate(h->reserved),ch=hCh(h->reserved);
+                const unsigned ratio=48000/rate;
+                const short *p=(const short*)h->data;
+                const size_t frames=h->length/2/ch;
+                if(ratio>1) for(size_t i=0;i<frames;i++) for(unsigned k=0;k<ratio;k++) { heard.push_back(p[i*ch]); heard.push_back(ch==2 ? p[i*ch+1] : p[i*ch]); }
+                else heard.insert(heard.end(),p,p+h->length/2);
+                next[d]=now+(h->length*500)/(rate*ch);
+                __atomic_fetch_or(&h->flags,Done,__ATOMIC_RELEASE);
+                played=true;
+            }
+        }
+        if(!played) Sleep(1);
+    }
+}
+static int p_write(HANDLE hnd,Header *h,unsigned) {
+    std::lock_guard<std::mutex> l(hm);
+    h->reserved=(DWORD)(uintptr_t)hnd;
+    const unsigned d=hDev(h->reserved);
+    ++outputWrites[d];
+    if(stall>=0 && d==(unsigned)stall) held.push_back(h); else line[d].push_back(h);
+    return 0;
+}
+static int p_reset(HANDLE hnd) {
+    std::lock_guard<std::mutex> l(hm);
+    const unsigned d=hDev((DWORD)(uintptr_t)hnd);
+    for(Header *h:line[d]) __atomic_fetch_or(&h->flags,Done,__ATOMIC_RELEASE);
+    line[d].clear();
+    for(auto i=held.begin();i!=held.end();) {
+        if(hDev((*i)->reserved)==d) { __atomic_fetch_or(&(*i)->flags,Done,__ATOMIC_RELEASE); i=held.erase(i); }
+        else ++i;
+    }
+    return 0;
+}
 static std::string orders; static std::atomic<unsigned> micRate_{16000}; static int r_message(HANDLE h,unsigned what,DWORD v,DWORD) { assert(h==(HANDLE)10); char b[20]; snprintf(b,20,"%x:%u ",what,(unsigned)v); std::lock_guard<std::mutex> l(m); orders+=b; return 0; }
 static std::vector<Header*> empty_; static int r_open(HANDLE *h,unsigned d,const Format *f,DWORD,DWORD,DWORD) { assert(d==10 && f->rate==(area->sound[0].call ? 24000 : 16000) && f->channels==1); micRate_=f->rate; *h=(HANDLE)4; return 0; } static int r_add(HANDLE,Header *h,unsigned) { std::lock_guard<std::mutex> l(hm); empty_.push_back(h); return 0; } static int r_reset(HANDLE) { std::lock_guard<std::mutex> l(hm); empty_.clear(); return 0; }
 static void recorder() { int at=0; for(;;) { Sleep(20); std::lock_guard<std::mutex> l(hm); if(empty_.empty()) continue; auto h=empty_[0]; empty_.erase(empty_.begin()); for(unsigned i=0;i<h->length/2;i++) ((short*)h->data)[i]=(short)(8000*sin(2*M_PI*400*at++/micRate_)*micLoud/8000); h->recorded=h->length; __atomic_fetch_or(&h->flags,Done,__ATOMIC_RELEASE); } }
@@ -49,9 +92,25 @@ static void *i_me() { return process; } static void i_make(void*) { assert(0); }
 static int i_receive(void*,unsigned char *to,unsigned,unsigned *got,unsigned ms) { if(messages) { --messages; memset(to,7,60); *got=60; return 0; } Sleep(ms); return 3; }
 static unsigned w_count() { return 4; } static int w_about(unsigned i,void *to,unsigned size) { assert(size==84); const wchar_t *n[]={L"Compress Audio Output",L"RG Output",L"Voice Output",L"RG Output2"}; wcscpy((wchar_t*)((char*)to+8),n[i]); return 0; }
 static void *ipi(const std::wstring &s) { if(s.find(L"JEGGGF")!=s.npos) return (void*)i_statusTo; const std::pair<const wchar_t*,void*> f[]={{L"GetSoundOutStatusWithMute",(void*)i_guide},{L"GetSoundOutStatus",(void*)i_status},{L"GetInstance@IPI",(void*)i_me},{L"??_FIPI",(void*)i_make},{L"??0NProc",(void*)i_queue},{L"?Create@NProc",(void*)i_create},{L"?ReceiveMsg",(void*)i_receive}}; for(auto &x:f) if(s.find(x.first)!=s.npos) return x.second; return 0; }
-void *GetProcAddressW(HANDLE,const wchar_t *n) { const std::wstring s=n; if(s==L"waveOutGetNumDevs") return (void*)w_count; if(s==L"waveInMessage") return (void*)r_message; if(s==L"waveOutGetDevCaps") return (void*)w_about; if(s.find(L"IPI")!=s.npos || s.find(L"NProc")!=s.npos) return radio ? ipi(s) : 0; const std::pair<const wchar_t*,void*> f[]={{L"GetInstance",(void*)it},{L"SetOnEvent",(void*)o_listen},{L"RequestAudioOutputE",(void*)o_ask},{L"ReleaseAudioOutputE",(void*)o_release},{L"ReportStopped",(void*)o_stop},{L"RequestAudioOutputI",(void*)o_info},{L"ReleaseAudioOutputI",(void*)o_give},{L"RequestAudioInputI",(void*)o_mic2},{L"ReleaseAudioInputI",(void*)o_micgive2},{L"RequestAudioInputE",(void*)o_mic},{L"ReleaseAudioInputE",(void*)o_micgive},{L"GetWaveDeviceId",(void*)o_dev},{L"RequestSetMute",(void*)o_mute},{L"RequestStartNoise",(void*)o_stop},{L"GetAudioPriority",(void*)o_prio},{L"waveOutOpen",(void*)p_open},{L"waveOutWrite",(void*)p_write},{L"waveInOpen",(void*)r_open},{L"waveInAddBuffer",(void*)r_add},{L"waveInReset",(void*)r_reset},{L"waveInStart",(void*)p_ok1},{L"Reset",(void*)p_ok1},{L"Close",(void*)p_ok1},{L"repare",(void*)p_ok}}; for(auto &x:f) if(s.find(x.first)!=s.npos) return x.second; return 0; }
-static void open(int i,unsigned kind,unsigned rate,unsigned channels) { auto &s=area->sound[i]; s.rate=rate; s.channels=channels; s.kind=kind; s.on=1; __atomic_add_fetch(&s.turn,1,__ATOMIC_RELEASE); }
-static void feed(int i,unsigned ms,double hz,int loud) { auto &s=area->sound[i]; const unsigned part=s.rate/100; for(unsigned t=0;t<ms;t+=10) { unsigned in=s.in; for(unsigned k=0;k<part;k++) for(unsigned c=0;c<s.channels;c++) { s.data[in%shared::Sound::Size]=(short)((c?-1:1)*loud*sin(2*M_PI*hz*((t/10)*part+k)/s.rate)); in++; } __atomic_store_n(&s.in,in,__ATOMIC_RELEASE); Sleep(10); } }
+void *GetProcAddressW(HANDLE,const wchar_t *n) { const std::wstring s=n; if(s==L"waveOutGetNumDevs") return (void*)w_count; if(s==L"waveInMessage") return (void*)r_message; if(s==L"waveOutGetDevCaps") return (void*)w_about; if(s==L"waveOutReset") return (void*)p_reset; if(s.find(L"IPI")!=s.npos || s.find(L"NProc")!=s.npos) return radio ? ipi(s) : 0; const std::pair<const wchar_t*,void*> f[]={{L"GetInstance",(void*)it},{L"SetOnEvent",(void*)o_listen},{L"RequestAudioOutputE",(void*)o_ask},{L"ReleaseAudioOutputE",(void*)o_release},{L"ReportStopped",(void*)o_stop},{L"RequestAudioOutputI",(void*)o_info},{L"ReleaseAudioOutputI",(void*)o_give},{L"RequestAudioInputI",(void*)o_mic2},{L"ReleaseAudioInputI",(void*)o_micgive2},{L"RequestAudioInputE",(void*)o_mic},{L"ReleaseAudioInputE",(void*)o_micgive},{L"GetWaveDeviceId",(void*)o_dev},{L"RequestSetMute",(void*)o_mute},{L"RequestStartNoise",(void*)o_stop},{L"GetAudioPriority",(void*)o_prio},{L"waveOutOpen",(void*)p_open},{L"waveOutWrite",(void*)p_write},{L"waveInOpen",(void*)r_open},{L"waveInAddBuffer",(void*)r_add},{L"waveInReset",(void*)r_reset},{L"waveInStart",(void*)p_ok1},{L"Reset",(void*)p_ok1},{L"Close",(void*)p_ok1},{L"repare",(void*)p_ok}}; for(auto &x:f) if(s.find(x.first)!=s.npos) return x.second; return 0; }
+static void open(int i,unsigned kind,unsigned rate,unsigned channels,unsigned call=0) { area->sound[i].start(rate,channels,kind,call); }
+static void feed(int i,unsigned ms,double hz,int loud) {
+    Sound &s=area->sound[i];
+    const unsigned rate=s.rate,channels=s.channels,part=rate/100;
+    for(unsigned t=0;t<ms;t+=10) {
+        unsigned in=__atomic_load_n(&s.in,__ATOMIC_RELAXED);
+        const unsigned used=in-__atomic_load_n(&s.out,__ATOMIC_ACQUIRE);
+        // Match the receiver: drop an entire 10 ms packet when the consumer falls behind.
+        if(used<=Sound::Size && part*channels<=Sound::Size-used) {
+            for(unsigned k=0;k<part;k++) for(unsigned c=0;c<channels;c++) {
+                s.data[in%Sound::Size]=(short)((c?-1:1)*loud*sin(2*M_PI*hz*((t/10)*part+k)/rate));
+                ++in;
+            }
+            __atomic_store_n(&s.in,in,__ATOMIC_RELEASE);
+        }
+        Sleep(10);
+    }
+}
 static std::vector<short> since(size_t from) { std::lock_guard<std::mutex> l(hm); return std::vector<short>(heard.begin()+from,heard.end()); } static size_t mark() { std::lock_guard<std::mutex> l(hm); return heard.size(); }
 static double power(const std::vector<short> &v,double hz,int c) { double a=0,b=0; size_t n=v.size()/2; for(size_t i=0;i<n;i++) { a+=v[2*i+c]*cos(2*M_PI*hz*i/48000); b+=v[2*i+c]*sin(2*M_PI*hz*i/48000); } return n?2*sqrt(a*a+b*b)/n:0; }
 // Simulate waveOut failures without a radio or background playback threads.
@@ -101,7 +160,7 @@ static void cleanupTest() {
 // Each output must contain only its own samples, including when their fills overlap.
 static void parallelMixTest() {
     area=new shared::Area();
-    navSplit=1; level=256; voiceAt=0;
+    navSplit.start(1); assert(navSplit.claim()); level=256; voiceAt=0;
     for(unsigned i=0;i<2;i++) {
         Sound &s=area->sound[i];
         s.turn=1; s.kind=3; s.rate=48000; s.channels=1; s.in=Sound::Size;
@@ -117,7 +176,7 @@ static void parallelMixTest() {
             arrived.fetch_add(1);
             while(arrived.load()<2*(round+1)) std::this_thread::yield();
             std::fill(samples,samples+Frames*2,(short)-1);
-            fill(samples,48000,i ? DirectionsOnly : MainOnly,frames);
+            fill(samples,48000,i ? DirectionsOnly : Both,frames);
             for(unsigned j=0;j<Frames*2;j++) if(samples[j]!=(j<frames*2 ? expected : -1)) ++bad;
         }
     };
@@ -125,13 +184,105 @@ static void parallelMixTest() {
     main.join(); directions.join();
     fwprintf(stderr,L"parallel mixer: %u samples from the wrong output\n",bad.load());
     assert(bad==0);
+    navSplit.complete(false);
     delete area; area=nullptr;
+}
+// A cancellation before the worker claims the stream must win over a late claim. Once claimed,
+// releasing the stream must wait for the worker's last trim/cleanup before the mixer can read it.
+static void handoffTest() {
+    area=new shared::Area();
+    Sound &s=area->sound[1];
+    s.turn=1; s.kind=3; s.rate=48000; s.channels=1; s.in=6000; s.on=1;
+    std::fill(s.data,s.data+Sound::Size,(short)9000);
+    short samples[Frames*2];
+    navSplit.start(1);
+    navSplit.stop();
+    assert(!navSplit.claim());
+    fill(samples,48000,Both);
+    assert(s.out==Frames);
+    for(unsigned i=0;i<Frames*2;i++) assert(samples[i]==9000);
+    std::atomic<unsigned> start{0},claimed{0};
+    constexpr unsigned rounds=300;
+    std::thread worker([&] {
+        for(unsigned i=1;i<=rounds;i++) {
+            while(start.load()!=i) std::this_thread::yield();
+            assert(navSplit.claim() && navSplit.turn==i);
+            claimed.store(i);
+            while(navSplit.running()) std::this_thread::yield();
+            assert(navSplit.get()==NavSplit::Stopping);
+            keepLead(); // still owns the stream while acknowledging the cancellation
+            navSplit.complete(true);
+        }
+    });
+    for(unsigned i=1;i<=rounds;i++) {
+        s.out=0; plays[1]=Play{};
+        navSplit.start(i);
+        start.store(i);
+        while(claimed.load()!=i) std::this_thread::yield();
+        navSplit.stop();
+        assert(!navSplit.split() && !navSplit.claim());
+        fill(samples,48000,Both);
+        assert(s.out==1200+Frames);
+        for(unsigned k=0;k<Frames*2;k++) assert(samples[k]==9000);
+    }
+    worker.join();
+    // The worker can also return ownership on an output failure while media continues.
+    s.out=0; plays[1]=Play{};
+    navSplit.start(1); assert(navSplit.claim());
+    keepLead();
+    navSplit.complete(false);
+    assert(!navSplit.split());
+    fill(samples,48000,Both);
+    assert(s.out==1200+Frames);
+    delete area; area=nullptr;
+    puts("navigation handoff: OK");
+}
+static void formatTest() {
+    area=new shared::Area();
+    Sound &s=area->sound[1];
+    // Cross the counter wrap with an odd mono boundary and leave old samples in the ring.
+    s.in=s.out=~0u-2000;
+    s.start(48000,1,3,0);
+    for(unsigned i=0;i<5000;i++) s.data[s.in++%Sound::Size]=-12000;
+    short samples[Frames*2];
+    fill(samples,48000,DirectionsOnly);
+    for(short sample:samples) assert(sample==-12000);
+    const unsigned boundary=s.in;
+    assert(s.out!=boundary);
+    s.start(16000,2,3,0);
+    for(unsigned i=0;i<3200;i++) {
+        s.data[s.in++%Sound::Size]=7000;
+        s.data[s.in++%Sound::Size]=-8000;
+    }
+    // Reading while the receiver is publishing a format must neither play nor discard samples.
+    ++s.format;
+    const unsigned before=s.out;
+    fill(samples,48000,DirectionsOnly);
+    keepDirections();
+    assert(s.out==before && !waiting(1));
+    for(short sample:samples) assert(!sample);
+    ++s.format;
+    fill(samples,48000,DirectionsOnly);
+    assert(s.accepted==s.turn && s.out-boundary==318);
+    for(unsigned i=0;i<Frames;i++) assert(samples[2*i]==7000 && samples[2*i+1]==-8000);
+    // A new silent stream does not make the scanner report the previous stream's speech.
+    s.start(16000,1,3,0);
+    for(unsigned i=0;i<1600;i++) s.data[s.in++%Sound::Size]=0;
+    voiceAt=0;
+    scanVoice();
+    assert(!voiceNow());
+    keepDirections();
+    assert(s.out==s.first && s.accepted==s.turn);
+    delete area; area=nullptr;
+    puts("audio stream format and boundary: OK");
 }
 static void lentTest(); static void mediaTest(); static void noticeTest(); static void navTest();
 int main(int n,char **v_) {
     setvbuf(stdout,0,_IONBF,0);
     if(n>1 && !strcmp(v_[1],"cleanup")) { cleanupTest(); return 0; }
     if(n>1 && !strcmp(v_[1],"parallel-mix")) { parallelMixTest(); return 0; }
+    if(n>1 && !strcmp(v_[1],"handoff")) { handoffTest(); return 0; }
+    if(n>1 && !strcmp(v_[1],"format")) { formatTest(); return 0; }
     area=new shared::Area(); std::thread(player).detach(); std::thread(recorder).detach(); begin(); while(!area->soundReady) Sleep(10);
     if(n>1 && !strcmp(v_[1],"media")) mediaTest();
     if(n>1 && !strcmp(v_[1],"notice")) noticeTest();
@@ -162,7 +313,7 @@ int main(int n,char **v_) {
     auto level=[&](unsigned k) { double s=0,c=0; for(unsigned i=0;i<k;i++) { const double x=area->mic[(area->micIn-k+i)%shared::Area::MicSize]; s+=x*sin(2*M_PI*400*i/24000); c+=x*cos(2*M_PI*400*i/24000); } return 2*sqrt(s*s+c*c)/k; };
     // A conversation: the car is never asked for its microphone, a quiet voice is raised, and lowered while the phone speaks.
     auto talk=[&](int call,int loud) {
-        micLoud=loud; open(0,2,24000,1); area->sound[0].call=call; __atomic_add_fetch(&area->sound[0].turn,1,__ATOMIC_RELEASE); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE);
+        micLoud=loud; open(0,2,24000,1,call); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE);
         const unsigned from=area->micIn; feed(0,1500,500,20); const unsigned got=area->micIn-from; const double ear=level(4800);
         a=mark(); feed(0,900,500,8000); const double quiet=level(4800); auto w=since(a); w.erase(w.begin(),w.begin()+w.size()/2);
         feed(0,1200,500,20); const double again=level(4800);
@@ -175,7 +326,7 @@ int main(int n,char **v_) {
     assert(orders.empty()); talk(1,1200); assert(orders=="6b:2 75:1 64:0 65:0 75:0 6b:0 " && !area->micMode); assert(infoAsks==info+1 && opens[4]==outs && !area->calls);
     grantInfo=false; const int third=opens[3],first=opens[1]; talk(1,1200); assert(opens[3]==third+1 && area->calls==1); talk(1,1200); assert(opens[1]==first+1 && area->calls==2);
     // The microphone is dead in a call until the second one is asked for; the assistant never asks.
-    grantInfo=true; mic2Asks=0; micAsks=0; wake=true; micLoud=5; open(0,2,24000,1); area->sound[0].call=1; __atomic_add_fetch(&area->sound[0].turn,1,__ATOMIC_RELEASE); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); feed(0,3200,500,20); assert(mic2Asks==1 && !micAsks && level(4800)>5500);
+    grantInfo=true; mic2Asks=0; micAsks=0; wake=true; micLoud=5; open(0,2,24000,1,1); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); feed(0,3200,500,20); assert(mic2Asks==1 && !micAsks && level(4800)>5500);
     area->micRate=0; area->sound[0].on=0; area->sound[0].call=0; Sleep(300); assert(!micInfoOurs); wake=false; micLoud=5; open(0,2,24000,1); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); feed(0,2500,500,20); assert(mic2Asks==1 && !micAsks); area->micRate=0; area->sound[0].on=0; Sleep(200);
     // And music again on the main one
     open(0,1,44100,2); feed(0,900,400,10000); a=mark(); feed(0,500,400,10000); v=since(a); assert(power(v,400,0)>7000 && !area->sound[0].call);
@@ -192,7 +343,7 @@ static void lentTest() {
     // RG Output takes the assistant's 24 kHz mono directly, so it opens once (not once for a refused 48 kHz try).
     open(0,2,24000,1); feed(0,900,500,8000); a=mark(); feed(0,500,500,8000); v=since(a); wprintf(L"assistant over the radio %.0f, %d, asked %d\n",power(v,500,0),named_[1].load(),asks-asked); assert(said_()=="1:12 " && power(v,500,0)>6000 && named_[1]>0 && asks==asked && !ours); end(); assert(said_()=="1:12 0:12 " && area->taken==took);
     // A call takes this way always, on the output for voices, and our music comes back to the main one.
-    grant=true; open(0,1,44100,2); feed(0,500,400,8000); assert(ours); area->sound[0].on=0; Sleep(150); const int infos=infoAsks; open(0,2,24000,1); area->sound[0].call=1; orders.clear(); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); __atomic_add_fetch(&area->sound[0].turn,1,__ATOMIC_RELEASE); feed(0,900,500,8000); a=mark(); feed(0,500,500,8000); v=since(a); assert(orders=="6b:2 75:1 64:0 " && lent::have==lent::Phone && area->micMode); area->micRate=0; Sleep(100); assert(orders=="6b:2 75:1 64:0 65:0 75:0 6b:0 ");
+    grant=true; open(0,1,44100,2); feed(0,500,400,8000); assert(ours); area->sound[0].on=0; Sleep(150); const int infos=infoAsks; open(0,2,24000,1,1); orders.clear(); __atomic_store_n(&area->micRate,24000u,__ATOMIC_RELEASE); feed(0,900,500,8000); a=mark(); feed(0,500,500,8000); v=since(a); assert(orders=="6b:2 75:1 64:0 " && lent::have==lent::Phone && area->micMode); area->micRate=0; Sleep(100); assert(orders=="6b:2 75:1 64:0 65:0 75:0 6b:0 ");
     // The fake output now honors sample rates, so the call's 500 Hz tone stays 500 Hz instead of being read at 48 kHz.
     wprintf(L"call %.0f, %d\n",power(v,500,0),named_[2].load()); assert(said_()=="1:12 0:12 1:11 " && power(v,500,0)>6000 && named_[2]==1 && infoAsks==infos); end(); assert(said_()=="1:12 0:12 1:11 0:11 ");
     open(0,1,44100,2); feed(0,900,400,10000); a=mark(); feed(0,500,400,10000); v=since(a); assert(power(v,400,0)>7000); area->sound[0].on=0; Sleep(150);
@@ -215,7 +366,7 @@ static void lentTest() {
     grant=false; tell(6,0); Sleep(200); refuses=1; const int old=asks; open(0,2,24000,1); feed(0,700,500,8000); assert(asks>old && said_()=="1:12 0:12 1:11 0:11 1:12 "); end(); refuses=0; silent=1000;
     open(0,3,24000,1); feed(0,500,500,8000); Sleep(1700); assert(said_()=="1:12 0:12 1:11 0:11 1:12 1:14 0:14 " && said.find(L"nothing comes from the phone")!=said.npos); area->sound[0].on=0;
     // A call while the car's Bluetooth still has the phone: it waits for the answer, but not for ever
-    { silent=20000; auto clear_=[&] { std::lock_guard<std::mutex> l(::m); lentTo.clear(); }; auto call_=[&] { open(0,2,24000,1); area->sound[0].call=1; __atomic_add_fetch(&area->sound[0].turn,1,__ATOMIC_RELEASE); };
+    { silent=20000; auto clear_=[&] { std::lock_guard<std::mutex> l(::m); lentTo.clear(); }; auto call_=[&] { open(0,2,24000,1,1); };
       Sleep(300); clear_(); area->letting=GetTickCount()|1; call_(); feed(0,800,500,8000); assert(said_().find("1:11")==std::string::npos); area->letting=0; feed(0,500,500,8000); assert(said_().find("1:11 ")!=std::string::npos); end();
       clear_(); area->letting=GetTickCount()|1; call_(); feed(0,2000,500,8000); assert(said_().find("1:11")==std::string::npos); feed(0,1200,500,8000); assert(said_().find("1:11 ")!=std::string::npos); end(); area->letting=0; }
     area->micRate=0; Sleep(150); fwprintf(stdout,L"OK\n"); fflush(stdout); _Exit(0);
@@ -316,9 +467,13 @@ static void navTest() {
     area->sound[1].on=0; area->sound[0].on=0; Sleep(700); while(lent::have) Sleep(20); clear_(); noRG=false; guideRefuses=1;
     open(0,1,44100,2); feed(0,700,400,10000); open(1,3,44100,1); feed(1,250,1000,20);
     const int rgf=named_[1], rg2f=named_[3];
+    const unsigned rgWrites=outputWrites[1];
     std::thread d5([]{ feed(1,1400,1000,9000); });
     feed(0,400,400,10000); const size_t f0=mark(); feed(0,800,400,10000); auto y=since(f0); d5.join(); guideRefuses=0;
-    assert(named_[1]==rgf && named_[3]==rg2f && said_().empty() && navTo=="1:15 " && power(y,1000,0)>3000 && power(y,400,0)>1000 && power(y,400,0)<6000);
+    // The RG device is opened before the request, but a refused source must never receive a buffer.
+    fwprintf(stderr,L"nav: source refused, RG opened %d, RG writes %u, music %.0f, directions %.0f\n",
+        named_[1].load()-rgf,outputWrites[1].load()-rgWrites,power(y,400,0),power(y,1000,0));
+    assert(named_[1]==rgf+1 && outputWrites[1]==rgWrites && named_[3]==rg2f && said_().empty() && navTo=="1:15 " && power(y,1000,0)>3000 && power(y,400,0)>1000 && power(y,400,0)<6000);
     // The HMI manager's event decides: no event ("no answer"), or an event that says refused, keeps the prompt in our
     // mix and gives the source back; within the cooldown it is not asked again. A permitted event plays on RG Output.
     auto prompt=[&](const wchar_t *what) {

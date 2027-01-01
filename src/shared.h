@@ -4,8 +4,48 @@
 #include "status.h"
 #include "queue.h"
 namespace shared {
-// Sound on its way: one side puts, the other takes. turn goes up with every new stream.
-struct Sound { enum : unsigned { Size=1u<<16 }; unsigned turn,on,kind,call,rate,channels,in,out; short data[Size]; };    // kind: 1 music, 2 speech, 3 other
+// Sound on its way: one side puts, the other takes. Each new stream starts at a sample boundary.
+struct Sound {
+    enum : unsigned { Size=1u<<16 };
+    unsigned turn,on,kind,call,rate,channels,in,out,first,format,accepted;    // kind: 1 music, 2 speech, 3 other
+    short data[Size];
+    // Only the receiver publishes formats. An odd version means its fields are being changed.
+    void start(unsigned frequency,unsigned count,unsigned type,unsigned phoneCall) {
+        __atomic_add_fetch(&format,1u,__ATOMIC_ACQ_REL);
+        __atomic_store_n(&first,__atomic_load_n(&in,__ATOMIC_ACQUIRE),__ATOMIC_RELAXED);
+        __atomic_store_n(&rate,frequency,__ATOMIC_RELAXED);
+        __atomic_store_n(&channels,count,__ATOMIC_RELAXED);
+        __atomic_store_n(&kind,type,__ATOMIC_RELAXED);
+        __atomic_store_n(&call,phoneCall,__ATOMIC_RELAXED);
+        __atomic_store_n(&on,1u,__ATOMIC_RELAXED);
+        __atomic_add_fetch(&turn,1u,__ATOMIC_RELEASE);
+        __atomic_add_fetch(&format,1u,__ATOMIC_RELEASE);
+    }
+    struct View {
+        unsigned version,turn,first,rate,channels,kind,call;
+    };
+    bool still(const View &v) const { return __atomic_load_n(&format,__ATOMIC_ACQUIRE)==v.version; }
+    bool view(View &v) const {
+        v.version=__atomic_load_n(&format,__ATOMIC_ACQUIRE);
+        if(v.version&1) return false;
+        v.turn=__atomic_load_n(&turn,__ATOMIC_RELAXED);
+        v.first=__atomic_load_n(&first,__ATOMIC_RELAXED);
+        v.rate=__atomic_load_n(&rate,__ATOMIC_RELAXED);
+        v.channels=__atomic_load_n(&channels,__ATOMIC_RELAXED);
+        v.kind=__atomic_load_n(&kind,__ATOMIC_RELAXED);
+        v.call=__atomic_load_n(&call,__ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        return still(v);
+    }
+    unsigned startAt(const View &v,unsigned from) const {
+        return __atomic_load_n(&accepted,__ATOMIC_ACQUIRE)!=v.turn && v.first-from<=Size ? v.first : from;
+    }
+    // Only the consumer moves out or acknowledges a stream's boundary.
+    void accept(const View &v,unsigned at) {
+        __atomic_store_n(&out,at,__ATOMIC_RELEASE);
+        __atomic_store_n(&accepted,v.turn,__ATOMIC_RELEASE);
+    }
+};
 // App -> receiver: the place granted by the radio. Receiver -> app: the phone's confirmed area.
 // Hidden in 'confirmed' means the regular, full-only session. Unknown keeps full
 // video available, but we cannot yet tell which rectangle would get a touch.
@@ -23,6 +63,13 @@ static inline MainVideo mainVideo(unsigned place,unsigned confirmed) {
     if(place==Whole) return {true,confirmed!=Tile};
     if(place==Tile) return {confirmed==Whole || confirmed==Tile,confirmed==Tile};
     return {false,false};
+}
+// A cached tile can outlive a recovered full-only layout. Until a whole picture
+// has actually been drawn, its coordinates must not receive whole-screen touches.
+static inline bool touchLayout(unsigned place,unsigned confirmed,unsigned config,unsigned drawn) {
+    const unsigned shape=config&3,frame=drawn&3;
+    return (!frame || frame==place) &&
+        (!confirmed || (confirmed==place && (!shape || (shape==place && drawn==config))));
 }
 struct Area {
     enum : unsigned { MicSize=1u<<14 };
@@ -58,9 +105,13 @@ struct Area {
     // the driver display settings live in cluster.h; the old turn-card/ETA flags are migrated on read
     unsigned device,music; wchar_t deviceName[40],musicTitle[64];   // the phone's name and the song it plays; device/music go up with each change
     unsigned theme;                                      // app -> receiver: 0 before startup, 1 light, 2 dark
+    unsigned viewingAt,drawnTag,drawnEpoch;              // app -> receiver: live projection heartbeat and last rendered layout/stream
+    unsigned viewChanging;                               // receiver -> app: input must wait for the agreed geometry and picture
+    unsigned mainEpoch;                                  // receiver -> app: changes whenever the main video queue is replaced
 };
 static Area *area;
 static inline unsigned theme() { return area ? __atomic_load_n(&area->theme,__ATOMIC_ACQUIRE) : 0; }
+static inline unsigned epoch() { return area ? __atomic_load_n(&area->mainEpoch,__ATOMIC_ACQUIRE) : 0; }
 // The low two bits identify the video layout; the upper bits distinguish rapid round trips.
 static inline unsigned tag() { return area ? __atomic_load_n(&area->queue[5],__ATOMIC_ACQUIRE) : 0; }
 static inline void configuration(unsigned shape) {
@@ -74,7 +125,7 @@ static bool open() {
     auto create=lib ? (HANDLE(*)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*))GetProcAddressW(lib,L"CreateFileMappingW") : 0;
     auto map=lib ? (void*(*)(HANDLE,DWORD,DWORD,DWORD,DWORD))GetProcAddressW(lib,L"MapViewOfFile") : 0;
     if(!create || !map) return false;
-    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),L"SensusCarPlayArea32");
+    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),L"SensusCarPlayArea33");
     if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
     if(!area) ihu_log(L"[shared] no memory, error %u",GetLastError());
     return area!=0;
@@ -83,12 +134,17 @@ static bool open() {
 static bool open();
 #endif
 // ---- the receiver's side of the queue
-static void clear() {
+static void clear(bool changing=false) {
+    const unsigned previous=tag();
     __atomic_store_n(&area->queue[0],0u,__ATOMIC_RELEASE);
+    __atomic_add_fetch(&area->mainEpoch,1u,__ATOMIC_RELEASE);
     unsigned *r=(unsigned*)area->ring;
     for(unsigned i=0;i<sizeof area->ring/4;i++) r[i]=0;    // an old picture would be found again
     for(unsigned i=1;i<5;i++) area->queue[i]=0;
-    __atomic_store_n(&area->queue[5],0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&area->queue[5],previous ? (previous&~3u)+4 : 0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&area->drawnTag,0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&area->drawnEpoch,0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&area->viewChanging,changing ? 1u : 0u,__ATOMIC_RELEASE);
     __atomic_store_n(&area->queue[0],(unsigned)projection::Queue::Magic,__ATOMIC_RELEASE);
 }
 // The receiver has gone, or begins: nobody else ends the sound and the microphone of the one before

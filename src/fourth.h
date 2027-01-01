@@ -9,11 +9,21 @@
 namespace fourth {
 enum : unsigned { Root=0x2a34a50, Kind=0x1f18d98, Buffer=0x18, Tile=3*8, OwnCarPlay=0x63, App=0x64, Often=500, Tries=20 };
 static HANDLE hmi;
+static unsigned hmiVersion;
 static bool never,trusted=true;                           // trusted: the driver has opened our app, not we
 static unsigned lookAt,mine,app,number,same,written;      // mine: our number, 0 not known; what was read last, and how often
 static wchar_t file[340];
-static bool get(unsigned at,void *to,unsigned n) { DWORD got=0; return at>=0x10000 && !(at&3) && quiet::readOf(hmi,(const void*)(size_t)at,to,n,&got) && got==n; }
-static void drop() { if(hmi) CloseHandle(hmi); hmi=0; }
+static HANDLE current() { return __atomic_load_n(&hmi,__ATOMIC_ACQUIRE); }
+static unsigned version() { return __atomic_load_n(&hmiVersion,__ATOMIC_ACQUIRE); }
+static bool get(HANDLE h,unsigned at,void *to,unsigned n) { DWORD got=0; return h && quiet::readOf && at>=0x10000 && !(at&3) && quiet::readOf(h,(const void*)(size_t)at,to,n,&got) && got==n; }
+static bool get(unsigned at,void *to,unsigned n) { return get(current(),at,to,n); }
+static void drop() {
+    if(HANDLE h=current()) {
+        __atomic_add_fetch(&hmiVersion,1u,__ATOMIC_RELEASE);
+        __atomic_store_n(&hmi,(HANDLE)0,__ATOMIC_RELEASE);
+        CloseHandle(h);
+    }
+}
 static bool find() {
     static programs::Process p;
     DWORD id=0;
@@ -22,7 +32,13 @@ static bool find() {
     p.size=sizeof p;
     if(quiet::first(h,&p)) do { if(programs::same(p.exe,L"HMIManager.exe")) id=p.id; p.size=sizeof p; } while(!id && quiet::next(h,&p));
     quiet::done(h);
-    return id && ((hmi=quiet::openOf(0,0,id)) || (hmi=quiet::openOf(0x1f0fff,0,id)));
+    if(!id) return false;
+    HANDLE found=quiet::openOf(0,0,id);
+    if(!found) found=quiet::openOf(0x1f0fff,0,id);
+    if(!found) return false;
+    __atomic_add_fetch(&hmiVersion,1u,__ATOMIC_RELEASE);
+    __atomic_store_n(&hmi,found,__ATOMIC_RELEASE);
+    return true;
 }
 // Where the four notes are, 0: not in this program
 static unsigned place(unsigned (&note)[8]) {
