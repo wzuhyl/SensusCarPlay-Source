@@ -1,4 +1,4 @@
-// SensusCarPlayReceiver.exe. No Qt. An own CarPlay receiver next to the radio's: the
+// CarPlayLabReceiver.exe. No Qt. An own CarPlay receiver next to the radio's: the
 // session with the phone, the map on the driver display, and a report of how far it came. Changes
 // no files or settings of the radio; its rules in the firewall end with it.
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI), GPL-3.0-or-later.
@@ -7,6 +7,7 @@ static unsigned begun;
 // Every line of the report with its time in ms
 #define ihu_log(text,...) ihu_log(L"%u " text,GetTickCount()-begun,##__VA_ARGS__)
 #include "boot.h"
+#include "runlock.h"
 #include "night.h"
 static wchar_t base[260];                                 // the folder above the receiver's own (for the settings files)
 #include "session.h"
@@ -105,17 +106,18 @@ static bool early() { return GetTickCount()<180000; }
 static int work(bool byRadio) {
     static wchar_t file[320];
     touchStack(10);
-    HANDLE only=0;
-    for(int i=0;i<15;i++) {
-        SetLastError(0);
-        only=CreateMutexW(0,FALSE,L"SensusCarPlayReceiverRun");
-        if(GetLastError()!=183) break;
-        if(only) CloseHandle(only);
-        only=0;
-        if(i==0) ihu_log(L"[receiver] another receiver is still closing; waiting");
-        Sleep(100);
+    runlock::Guard only;
+    const auto lock=only.open(appid::ReceiverMutex,appid::ReceiverGuard,15);
+    if(lock!=runlock::Ready) {
+        ihu_log(L"[receiver] cannot run: %s",lock==runlock::OtherBusy ? L"the original CarPlay receiver is running" : L"receiver already running or mutex unavailable");
+        if(lock==runlock::OtherBusy && shared::open()) {
+            Status conflict{};
+            conflict.magic=Magic; conflict.run=GetTickCount()|1;
+            conflict.step=StepDone; conflict.problem=OtherReceiver;
+            shared::area->status=conflict;
+        }
+        return 1;
     }
-    if(!only) { ihu_log(L"[receiver] another receiver is running"); return 1; }
     ihu_log_end();
     path(file,base,L"odbiornik.txt");
     // The reports of the last three runs stay, or the next start would wipe out what went wrong.
@@ -126,7 +128,7 @@ static int work(bool byRadio) {
       DeleteFileW(file); }
     ihu_log_to_file(file);
     begun=GetTickCount();
-    ihu_log(L"[receiver] SensusCarPlay 1.0.34-beta-cn%s, %u s after the radio",byRadio ? L", started by the radio" : L"",begun/1000);
+    ihu_log(L"[receiver] " APP_PREFIX_W L" 1.0.34-beta-cn%s, %u s after the radio",byRadio ? L", started by the radio" : L"",begun/1000);
     static const wchar_t *const reports[]={L"odbiornik.txt",L"odbiornik-1.txt",L"odbiornik-2.txt",L"odbiornik-3.txt"};
     live::begin(base,reports,4,0);
     source::repair(base);                                 // a wireless test cut short may have left the car's internet switched; put it back
@@ -244,7 +246,6 @@ static int work(bool byRadio) {
     }
     status.step=StepDone;
     if(shared::area) shared::area->status=status;
-    if(only) CloseHandle(only);                           // the app can start another one
     return 0;
 }
 // ---- started by the radio (boot.h, service.h): the radio's Qt has the first thread, the receiver the second, and the third looks after both

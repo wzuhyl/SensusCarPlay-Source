@@ -10,6 +10,8 @@ out = root / 'out'
 out.mkdir(exist_ok=True)
 os.environ.setdefault('ZIG_GLOBAL_CACHE_DIR', str(out / 'zig-cache'))
 sys.dont_write_bytecode = True
+from tools.app_config import read_app_conf
+app = read_app_conf(root/'app.conf')
 ihu = root/'ihu'
 shared = root/'host'
 sys.path.insert(0, str(ihu))
@@ -35,13 +37,13 @@ obj = str(out/'main.o')
 subprocess.check_call(tc.cxx + tc.cflags + tc.cxxflags +
                       ['-I', str(shared), '-I', str(br/'inc'), '-I', str(br/'src'),
                        '-I', str(ihu/'libc'), '-c', 'src/main.cpp', '-o', obj])
-exe = tc.link('SensusCarPlay.exe',[obj]+objects,['coredll','qt'])
+exe = tc.link(app['ViewProcess'],[obj]+objects,['coredll','qt'])
 helper = str(out/'receiver.o')
 subprocess.check_call(tc.cxx+tc.cflags+tc.cxxflags+['-Wall','-Wframe-larger-than=3900','-c','src/receiver.cpp','-o',helper])
-helper = tc.link('SensusCarPlayReceiver.exe',[helper]+objects,['coredll'])
+helper = tc.link(app['SleepingService'],[helper]+objects,['coredll'])
 tester = str(out/'bluetooth.o')
 subprocess.check_call(tc.cxx+tc.cflags+tc.cxxflags+['-Wall','-Wframe-larger-than=3900','-c','src/bluetooth.cpp','-o',tester])
-tester = tc.link('SensusCarPlayBluetooth.exe',[tester],['coredll'])
+tester = tc.link(app['BluetoothProcess'],[tester],['coredll'])
 sys.path.insert(0,str(root))
 import icon
 with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -67,10 +69,10 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     tool = root.parent/'SPAppstore-SampleRepo/repo-tool.py'
     if not tool.exists():
         sys.exit(0)
-    repo = out/'repo'
+    repo = out/('repo-'+app['PackageID'])
     def run(action,*args):
         subprocess.check_call([sys.executable,tool,action,repo,*args])
     if not (repo/'spappstore.json').exists():
-        run('init','--name','SensusCarPlay')
+        run('init','--name',app['ApplicationName'])
     run('add',pkg,'--ihu','3.2')
     run('check')

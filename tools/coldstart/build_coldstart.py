@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a cold-start (no Homebrew) installer VBF for SensusCarPlay.
+"""Build a cold-start (no Homebrew) installer VBF using the ZIP's own PackageID.
 
 The car only installs third-party apps without Homebrew through an official
 software-update slot.  We borrow the "SpeechDB" software part 31494215 (the
@@ -24,10 +24,12 @@ a greedily compressed one but the format is identical.
 """
 import argparse
 import binascii
+import io
 import os
 import re
 import struct
 import sys
+import zipfile
 import zlib
 
 PART = "31494215"
@@ -176,7 +178,7 @@ def main():
     ap.add_argument("--zip", required=True)
     ap.add_argument("--version", required=True, help="two uppercase letters, e.g. HZ")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--name", default="SensusCarPlay", help="app name used in the output name")
+    ap.add_argument("--name", default="CarPlayLab", help="app name used in the output name")
     ap.add_argument("--app-version", default="0.14.6-alpha")
     a = ap.parse_args()
 
@@ -198,8 +200,14 @@ def main():
     if len(names) != 4:
         sys.exit("template should name 4 files: %r" % names)
     ziptext = open(a.zip, "rb").read()
+    with zipfile.ZipFile(io.BytesIO(ziptext)) as package:
+        manifest = package.read('ManifestFile.ini')
+    text = manifest.decode('utf-16') if manifest[:2] in (b'\xff\xfe', b'\xfe\xff') else manifest.decode('latin-1')
+    ident = re.search(r'^PackageID\s*=\s*(0x[0-9A-Fa-f]+)', text, re.M)
+    if not ident or not 0x50 <= int(ident[1], 16) <= 0xff:
+        sys.exit('package ZIP has no supported PackageID')
     new_payloads = [payloads[0], ziptext, payloads[2], payloads[3]]
-    zipname = "0x%08X.zip" % 0x000000EA
+    zipname = "0x%08X.zip" % int(ident[1], 16)
     # ---- build descriptor
     m = re.match(r"(M=04,Z=[0-9A-F]{8},W=001,V=[0-9A-F]{12})", fields)
     if not m:

@@ -6,12 +6,13 @@
  * written anew. No Volvo files and no Qt headers are needed to build it. It is the host of apps/slint-showcase without
  * the drawing. */
 #include "qt51.h"
+#include "appid.h"
 enum { SCREEN_W = 768, SCREEN_H = 1024 };
 
 void operator delete(void *) noexcept {}                 /* Qt objects here live as long as the process */
 void operator delete(void *, unsigned int) noexcept {}
 
-static wchar_t g_dir[260], g_base[260];                  /* "\HDD3\Qt\0x000000E7\app\" and the folder above it */
+static wchar_t g_dir[260], g_base[260];                  /* the app folder and the package's folder above it */
 #include "shared.h"
 #include "decoder.h"
 #include "paint.h"
@@ -105,7 +106,7 @@ static void describe(bool collapsed)
   if (collapsed) {
     const wchar_t *music = shared::area ? shared::area->musicTitle : L"";
     const wchar_t *device = shared::area ? shared::area->deviceName : L"";
-    wsprintfW(title, L"%s", music[0] ? music : device[0] ? device : L"CarPlay+");
+    wsprintfW(title, L"%s", music[0] ? music : device[0] ? device : APP_NAME_W);
   } else title[0] = 0;
   new (&s[0]) QString(text(title));
   new (&s[1]) QString(text(L""));
@@ -456,14 +457,14 @@ public:
     seen=check::Status{};
     fullSeen=shared::area->wantFull; homeSeen=shared::area->wentHome;
     publish();
-    wsprintfW(path,L"%sSensusCarPlayReceiver.exe",g_dir);
+    wsprintfW(path,L"%s" APP_RECEIVER_EXE_W,g_dir);
     static wchar_t word[]=L"by-app";                      // else it could take itself for started by the radio
     if(!ihu_spawn(path,word)) { ihu_log(L"[host] the receiver did not start, error %u",GetLastError()); state(4); return; }
     changedAt=GetTickCount();
     state(1);
     if(!air) return;
     set("blueStep",0); set("blueError",0); set("hotspot",0); set("knocks",0); set("far",0);
-    wsprintfW(path,L"%sSensusCarPlayBluetooth.exe",g_dir);
+    wsprintfW(path,L"%s" APP_BLUETOOTH_EXE_W,g_dir);
     if(ihu_spawn(path,0)) { blue=1; blueAt=GetTickCount(); }
     else { ihu_log(L"[host] the wireless test did not start, error %u",GetLastError()); blue=3; shared::area->stop=1; }
     set("blue",blue);
@@ -856,7 +857,7 @@ static void read_arguments()
   int o = 0;
   bool quoted = false;
   g_argv[g_argc++] = buf;
-  const char *name = "stopwatch.exe";
+  const char *name = APP_VIEW_EXE;
   while ((buf[o++] = *name++)) {}
   for (const wchar_t *c = ihu_cmdline; c && *c && g_argc < 17 && o < 1190;) {
     if (*c == ' ' || *c == '\t') { c++; continue; }
@@ -867,141 +868,6 @@ static void read_arguments()
     }
     buf[o++] = 0;
   }
-}
-
-/* ---- tell Homebrew (0x000000C1, SPAppstore) that this app is installed, so it can be updated from the repository ----
- * The store keeps its installed apps in \HDD3\Qt\0x000000C1\data\installed.json : a JSON array of objects with
- * id, versionCode, name, version, repo. We read our manifest and merge one entry into that file (the file is left
- * untouched if it is not what we expect). Written by hand: no JSON library here. */
-static const char *reg_find(const char *h, const char *n)
-{
-  for (; *h; h++) { const char *a = h, *b = n; while (*b && *a == *b) { a++; b++; } if (!*b) return h; }
-  return 0;
-}
-static unsigned reg_len(const char *s) { unsigned n = 0; while (s[n]) n++; return n; }
-static char *reg_add(char *o, const char *s) { while (*s) *o++ = *s++; return o; }
-static bool reg_write(HANDLE f, const char *s, unsigned n)
-{
-  DWORD w = 0;
-  while (n) {
-    const DWORD part = n > 65536 ? 65536 : n;
-    if (!WriteFile(f, s, part, &w, 0) || w != part) return false;
-    s += part; n -= part;
-  }
-  return true;
-}
-static int homebrew_register()
-{
-  wchar_t dir[320], data[320], path[320], tmp[320];
-  static const char REPO[] = "https://raw.githubusercontent.com/LuSuAllen/SensusCarPlay-CN/main/spappstore.json";
-  wsprintfW(dir, L"\\HDD3\\Qt\\0x000000C1\\app");
-  if (GetFileAttributesW(dir) == 0xffffffffu) return 0;          // Homebrew is not on this unit: nothing to do
-  wsprintfW(data, L"\\HDD3\\Qt\\0x000000C1\\data");
-  CreateDirectoryW(data, 0);
-  wsprintfW(path, L"%s\\ManifestFile.ini", dir);
-  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
-  if (f == INVALID_HANDLE_VALUE) return 0;
-  static char raw[16384], text[8192], entry[512];
-  DWORD n = 0;
-  const bool read = ReadFile(f, raw, sizeof raw - 1, &n, 0) != 0;
-  CloseHandle(f);
-  if (!read || n < 4) return 0;
-  unsigned t = 0;                                                // the manifest is UTF-16LE; the fields we need are ASCII
-  for (unsigned i = 0; i + 1 < n && t + 1 < sizeof text; i += 2) {
-    const unsigned char c = (unsigned char)raw[i];
-    text[t++] = c >= 32 && c < 127 ? (char)c : ' ';
-  }
-  text[t] = 0;
-  int code = 0; char version[96]; version[0] = 0;
-  const char *p = reg_find(text, "ApplicationVersion");
-  if (p && (p = reg_find(p, "="))) { for (p++; *p == ' ' || *p == '\t'; p++) {} for (; *p >= '0' && *p <= '9'; p++) code = code * 10 + (*p - '0'); }
-  p = reg_find(text, "BuildVersion");
-  if (p && (p = reg_find(p, "="))) {
-    for (p++; *p == ' ' || *p == '\t'; p++) {}
-    if (*p == '"') { p++; unsigned v = 0; for (; *p && *p != '"' && v + 1 < sizeof version; p++) version[v++] = *p; version[v] = 0; }
-  }
-  if (!code || !version[0]) { ihu_log(L"[host] Homebrew registration: no version in the manifest"); return 0; }
-  if (version[0] == 'v' || version[0] == 'V') { for (unsigned i = 1; i <= reg_len(version); i++) version[i - 1] = version[i]; }
-  char *e = entry;
-  e = reg_add(e, "{\"id\":\"0x000000EA\",\"versionCode\":");
-  { char rev[16], num[16]; unsigned r = 0, k = 0; for (int x = code; x; x /= 10) rev[r++] = (char)('0' + x % 10); while (r) num[k++] = rev[--r]; num[k] = 0; e = reg_add(e, num); }
-  e = reg_add(e, ",\"name\":\"CarPlay+\",\"version\":\"");
-  for (const char *q = version; *q; q++) if ((unsigned char)*q >= 32 && (unsigned char)*q < 127 && *q != '"' && *q != '\\') *e++ = *q;
-  e = reg_add(e, "\",\"repo\":\"");
-  e = reg_add(e, REPO);
-  e = reg_add(e, "\"}");
-  const unsigned elen = (unsigned)(e - entry);
-  wsprintfW(path, L"%s\\installed.json", data);
-  wsprintfW(tmp, L"%s\\installed.tmp", data);
-  char *old = (char *)ihu_alloc(300000);
-  if (!old) return 4;
-  DWORD have = 0;
-  f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
-  if (f != INVALID_HANDLE_VALUE) {
-    const bool rok = ReadFile(f, old, 299999, &have, 0) != 0;
-    CloseHandle(f);
-    if (!rok) { ihu_free(old); return 4; }
-  }
-  old[have] = 0;
-  unsigned keep = have;
-  while (keep && (old[keep - 1] == ' ' || old[keep - 1] == '\t' || old[keep - 1] == '\r' || old[keep - 1] == '\n')) keep--;
-  unsigned lead = 0;
-  while (lead < keep && (old[lead] == ' ' || old[lead] == '\t' || old[lead] == '\r' || old[lead] == '\n')) lead++;
-  const bool array = keep >= lead + 2 && old[lead] == '[' && old[keep - 1] == ']';
-  int mode = 0;                                                  // 0 new, 1 append, 2 replace, 3 unchanged, -1 refuse
-  const char *open = 0, *close = 0, *comma = "";
-  if (have == 0) mode = 0;
-  else if (!array) mode = -1;
-  else {
-    const char *id = reg_find(old, "\"0x000000EA\"");
-    if (id && id < old + keep) {
-      open = id; while (open > old && *open != '{') open--;
-      close = id; while (close < old + keep && *close != '}') close++;
-      const char *vc = open < old + keep && close < old + keep ? reg_find(open, "\"versionCode\"") : 0;
-      if (open < old && *open == '{' && close < old + keep && vc && vc < close && (vc = reg_find(vc, ":")) && vc < close) {
-        int haveCode = 0;
-        for (vc++; vc < close && (*vc == ' ' || *vc == '\t'); vc++) {}
-        if (vc < close && *vc >= '0' && *vc <= '9') {
-          for (; vc < close && *vc >= '0' && *vc <= '9'; vc++) haveCode = haveCode * 10 + (*vc - '0');
-          mode = haveCode >= code ? 3 : 2;
-        } else mode = -1;
-      } else mode = -1;
-    } else {
-      const char *b = old + lead + 1, *be = old + keep - 1;
-      while (be > b && (be[-1] == ' ' || be[-1] == '\t' || be[-1] == '\r' || be[-1] == '\n')) be--;
-      comma = be > b ? "," : "";
-      mode = 1;
-    }
-  }
-  int result = 0;
-  if (mode == 3) result = 1;
-  else if (mode >= 0) {
-    f = CreateFileW(tmp, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-    bool ok = f != INVALID_HANDLE_VALUE;
-    if (ok) {
-      static const char NEW[] = "[\r\n  ", TAIL[] = "\r\n]\r\n", TAIL2[] = "\r\n";
-      if (mode == 0) ok = reg_write(f, NEW, 4) && reg_write(f, entry, elen) && reg_write(f, TAIL, 5);
-      else if (mode == 1) {
-        const unsigned last = keep - 1;
-        ok = reg_write(f, old, last) && reg_write(f, comma, reg_len(comma)) && reg_write(f, "\r\n  ", 4) &&
-             reg_write(f, entry, elen) && reg_write(f, TAIL, 5);
-      } else {
-        ok = reg_write(f, old, (unsigned)(open - old)) && reg_write(f, entry, elen) &&
-             reg_write(f, close + 1, (unsigned)(old + keep - (close + 1))) && reg_write(f, TAIL2, 2);
-      }
-      if (ok) ok = FlushFileBuffers(f) != 0;
-      CloseHandle(f);
-    }
-    if (ok) {
-      DeleteFileW(path);
-      ok = MoveFileW(tmp, path) != 0;
-    }
-    if (ok) result = mode == 2 ? 3 : 2;
-    else { DeleteFileW(tmp); result = 4; }
-  }
-  ihu_free(old);
-  ihu_log(L"[host] Homebrew registration: %d (0 no store, 1 up to date, 2 added, 3 replaced, 4 failed)", result);
-  return result;
 }
 
 extern "C" int ihu_main(void)
@@ -1027,9 +893,8 @@ extern "C" int ihu_main(void)
   InitializeCriticalSection(logCs);
   ihu_log_also=logRingPut;
   ihu_log_to_file(path);
-  ihu_log(L"[host] SensusCarPlay in %s, arguments: %s", g_dir, ihu_cmdline ? ihu_cmdline : L"");
+  ihu_log(L"[host] " APP_PREFIX_W L" in %s, arguments: %s", g_dir, ihu_cmdline ? ihu_cmdline : L"");
   read_arguments();
-  homebrew_register();
   static const wchar_t *const reports[] = { L"view.log" };
   live::begin(g_base, reports, 1, 1000);                 /* before anything that can fail */
 

@@ -25,7 +25,7 @@ HANDLE CreateThread(void*,DWORD,DWORD(*f)(void*),void *a,DWORD,DWORD*) { f(a); r
 int wsprintfW(wchar_t *o,const wchar_t *f,...) { va_list v; va_start(v,f); int n=vswprintf(o,40,f,v); va_end(v); return n; }
 static unsigned pageMemory[2][400]; static bool pageThere; static HANDLE c_make(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t *n) { lastError=pageThere ? 183 : 0; return (HANDLE)(std::wstring(n)==L"UI_FUNCDB_SHAREDINFO_MEMORY" ? 11 : std::wstring(n)==L"UI_FUNCDB_QUEUE_FUNCTION_02" ? 12 : 0); } static void *c_map(HANDLE h,DWORD,DWORD,DWORD,DWORD) { return pageMemory[(size_t)h-11]; }
 static unsigned n_cards(void *to,unsigned*) { auto *b=(unsigned char*)to; memset(b,0,4*0x300); const char *a[][2]={{"127.0.0.1","0.0.0.0"},{"198.18.32.17","198.18.32.1"},{"10.0.0.5","0.0.0.0"},{"172.20.10.4","172.20.10.1"}}; for(int i=0;i<4;i++) { unsigned char *c=b+i*0x300,*next=i<3 ? c+0x300 : 0; memcpy(c,&next,sizeof next); strcpy((char*)c+0x1b0,a[i][0]); strcpy((char*)c+0x1d8,a[i][1]); } return 0; }
-static unsigned n_links(void *to,unsigned*,int) { const unsigned t[]={3, 2,0,0x84cb,0,0, 4,0,0x84cb,1,1, 5,0,0x1111,1,1}; memcpy(to,t,sizeof t); return 0; }
+static unsigned n_links(void *to,unsigned*,int) { const unsigned t[]={3, 2,0,0xb0cc,0,0, 4,0,0xb0cc,1,1, 5,0,0x1111,1,1}; memcpy(to,t,sizeof t); return 0; }
 static unsigned n_routes(void *to,unsigned *size,int) { assert(*size>=4+3*56); unsigned t[1+3*14]={3}; const unsigned r[3][4]={{0,0,0x012012c6,3},{0x0037a8c0,0x00ffffff,0x0137a8c0,4},{0x0000007f,0x000000ff,0x0100007f,1}}; for(int i=0;i<3;i++) { unsigned *o=t+1+14*i; o[0]=r[i][0]; o[1]=r[i][1]; o[3]=r[i][2]; o[4]=r[i][3]; o[9]=20; } memcpy(to,t,sizeof t); return 0; }
 static unsigned n_ip(void *to) { auto *s=(unsigned*)to; for(unsigned i=0;i<23;i++) s[i]=100+i; return 0; } static unsigned n_tcp(void *to) { auto *s=(unsigned*)to; for(unsigned i=0;i<15;i++) s[i]=200+i; return 0; }
 // The library
@@ -75,7 +75,7 @@ static void phone() {
     }
 }
 static unsigned after=1,noWay=0,moved=0; static bool have=true; static unsigned go(int s,int r=0,int f=0) {
-    using namespace blue; story=s; refuse=r; fails=f; visits=0; stage=0; line=false; best=code=0; starts=0; channels.clear(); memset(&net,0,sizeof net); net.port=52100; strcpy(net.id,"id-1"); strcpy(net.mac,"02:03"); net.ip=places::ours; places::look(); net.ips=net.way=noWay ? 0 : places::way; net.all=places::all; in=out=lost=0; up=open_=false; got.clear(); records=0; asked.clear();
+    using namespace blue; story=s; refuse=r; fails=f; visits=0; stage=0; line=false; best=code=0; starts=0; channels.clear(); memset(&net,0,sizeof net); net.port=52400; strcpy(net.id,"id-1"); strcpy(net.mac,"02:03"); net.ip=places::ours; places::look(); net.ips=net.way=noWay ? 0 : places::way; net.all=places::all; in=out=lost=0; up=open_=false; got.clear(); records=0; asked.clear();
     const unsigned began=clock_; unsigned told=0,connectedAt=0,lastLive=0;
     run([&]{ return s==5 && clock_-began>2000; },[&]{
         ++told;
@@ -101,7 +101,7 @@ int main() {
     assert(wifiText.size()==6+4+7+4+11+5+5 && holds(wifiText,part({0,11,0,1})+"My Car") && holds(wifiText,part({0,15,0,2})+"secret-key") && holds(wifiText,part({0,5,0,3,2,0,5,0,4,6})));
     // The group with the hotspot and all addresses, the one without a way out second, the inner one is not told; then the door, the numbers and the version
     assert(places::count==3 && !strcmp(places::ours[0],"172.20.10.4") && !strcmp(places::ours[1],"10.0.0.5") && !strcmp(places::ours[2],"198.18.32.17") && places::way==2);
-    assert(holds(startText,part({0,5,0,4,2}))); assert(has(startText,1) && has(startText,2) && has(startText,5) && holds(startText,part({0,16,0,3})+"172.20.10.4") && holds(startText,part({0,13,0,3})+"10.0.0.5") && !holds(startText,"198.18") && holds(startText,part({0,8,0,2,0,0,0xcb,0x84})) && holds(startText,part({0,10,0,3})+"02:03") && holds(startText,part({0,9,0,4})+"id-1") && holds(startText,"950.7.1"));
+    assert(holds(startText,part({0,5,0,4,2}))); assert(has(startText,1) && has(startText,2) && has(startText,5) && holds(startText,part({0,16,0,3})+"172.20.10.4") && holds(startText,part({0,13,0,3})+"10.0.0.5") && !holds(startText,"198.18") && holds(startText,part({0,8,0,2,0,0,0xcc,0xb0})) && holds(startText,part({0,10,0,3})+"02:03") && holds(startText,part({0,9,0,4})+"id-1") && holds(startText,"950.7.1"));
     go(6); assert(best==Started && starts==1);            // it does not offer CarPlay: it is told all the same
     after=3; t=go(1); assert(starts==3 && channels==(Bytes{6}) && t>ReturnWait+2*StartRetry);
     after=99; noWay=60000; t=go(1); assert(starts==RetryLimit+1 && channels==(Bytes{6}) && t>=60000+(RetryLimit+1)*StartRetry && t<Limit);
@@ -117,9 +117,9 @@ int main() {
     t=go(5); assert(t<4000 && best>=Waiting);                            // stopped
     go(1,0,2); assert(best==Started);                                    // busy at first
     go(1,0,99); assert(best==Starting && code==1); there=false; go(1); assert(best==Starting && code==126);
-    unsigned half,open; places::knocks(52100,half,open); assert(half==1 && !open);
+    unsigned half,open; places::knocks(52400,half,open); assert(half==1 && !open);
     // ---- the readings of the network: kinds and last numbers only
-    traces::tell(L"before"); traces::visitors(52100); traces::visitors(52100);
+    traces::tell(L"before"); traces::visitors(52400); traces::visitors(52400);
     for(const char *s:{"before: route to any .0/0 by inside the car .1, card 3","before: route to hotspot .0/24 by hotspot .1, card 4","3 routes, 2 shown","came 102, for others 104, sent on 105, thrown away 107, taken 108, no route 112","from here 204, to here 205, failed 206, open 208"}) assert(said.find(s)!=said.npos);
     assert(said.find("at our door: another .0, state 4")!=said.npos && said.find("at our door")==said.rfind("at our door"));
     // ---- the hotspot: on already, off, one that does not go on, one that says nothing

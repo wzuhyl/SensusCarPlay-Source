@@ -1,8 +1,8 @@
-# CarPlay+
+# CarPlay Lab
 
 > 此开发分支基于 `SensusCarPlay-CN v1.0.34-beta-cn`（`9330930`），修复导航音频交接与音频流切换，统一优化仪表布局及面积缩放，移植 CN 1.0.35 的 EGLImage 和上游 1.0.21 的日夜联动、平滑切屏，并修复连接恢复、原车资源恢复及蓝牙重试问题。详情见 [修复记录与上游版本对照](docs/nav-audio-amap-investigation.md)，仍需实车确认。
 
-> 应用显示名：**CarPlay+**（仓库 `SensusCarPlay-CN`；包 ID `0x000000EA`，与上游 `klusekP/SensusCarPlay` 的 `0x000000E9` 区分，方便两个 App 同时安装；可执行文件名、导出目录名沿用 `SensusCarPlay`）。
+> **独立应用标识**：CarPlay Lab，PackageID `0x000000EB`，PartNumber `99000234AA`。可与原 CN CarPlay+（`0x000000EA`）及上游 SensusCarPlay（`0x000000E9`）共存安装。日志导出目录为 `CarPlayLab`。这些应用共用车机的仪表、音频及 CarPlay 资源，切换前请停止另一应用的连接与随车启动，并退出其界面。
 
 沃尔沃 Sensus 车机（IHU 3.2，Windows CE 7）上的自研 CarPlay 接收器：中控整屏 CarPlay，同时把手机地图和导航指示投到仪表盘。
 
@@ -16,7 +16,7 @@
 * **不留痕迹：** 不修改车机文件和设置；内存中的改动在结束时复原，重启后消失。
 * **运行报告：** 可保存到 U 盘，包含本地 IPv4 连接诊断信息，默认不记录姓名和密钥。
 
-本仓库是 [klusekP/SensusCarPlay-Source](https://github.com/klusekP/SensusCarPlay-Source) 的社区分支，由 [LuSuAllen](https://github.com/LuSuAllen) 维护。当前版本是 `1.0.34-beta-cn`，基于上游 `1.0.18-beta`（提交 `6eae048`）与上游 `driver-display-options`（仪表显示设置），保留本分支的中文简洁主界面、磁贴状态卡片、车况卡片、AOA 探测、CarLife 探测、Homebrew 自动登记与无 Homebrew 冷启动封装等改动。各版本完整改动记录与上游合并说明见 [docs/changelog.md](docs/changelog.md)，工作原理见 [docs/how-it-works.md](docs/how-it-works.md)。
+本开发分支是 [LuSuAllen/SensusCarPlay-CN](https://github.com/LuSuAllen/SensusCarPlay-CN) 的独立 fork，原项目源自 [klusekP/SensusCarPlay-Source](https://github.com/klusekP/SensusCarPlay-Source)。当前版本基于 CN `1.0.34-beta-cn`，保留中文简洁主界面、磁贴状态卡片、车况卡片、AOA 探测、CarLife 探测及历史冷启动封装工具。各版本完整改动记录与上游合并说明见 [docs/changelog.md](docs/changelog.md)，工作原理见 [docs/how-it-works.md](docs/how-it-works.md)。
 
 > [!CAUTION]
 > **安装非官方软件可能永久损坏车机。** 本软件按原样提供，不附带任何担保，使用风险自负，作者不对任何损坏负责。
@@ -58,76 +58,42 @@
 
 ### 先装 Homebrew（车上还没有的话）
 
-CarPlay+ 推荐的安装和更新方式都依赖 Homebrew 应用商店。如果车机应用列表里还没有 **Homebrew**，先装它：
+CarPlay Lab 推荐通过 Homebrew 应用商店安装和更新。如果车机应用列表里还没有 **Homebrew**，先装它：
 
-1. 准备一个 **FAT32** 格式的 U 盘，把 Release 里的 `Homebrew_v1.6.0.vbf` 复制到 U 盘**根目录**（不要放进文件夹），并移除 U 盘上其它 `.vbf` 文件。
+1. 准备一个 **FAT32** 格式的 U 盘，把 [Homebrew 官方 Release](https://github.com/aaayd/SPAppstore/releases) 中对应的安装文件复制到 U 盘**根目录**（不要放进文件夹），并移除 U 盘上其它 `.vbf` 文件。
 2. 把 U 盘插到车上，车机会提示 **Gracenote** 软件更新——那就是 Homebrew，确认安装。
 3. 安装完成后**保持 U 盘插着**，下车锁车，等 4–5 分钟让车机彻底断电。
 4. 重新上车解锁，确认应用列表里出现 **Homebrew** 后，就可以拔出 U 盘。
 
-> `Homebrew_v1.6.0.vbf`（给没有 Homebrew 的车机安装）和 `Homebrew_v1.6.0_update.vbf`（给已有 Homebrew 的车机从 U 盘更新）已放在本仓库的 Release 资产里，原版来自 [aaayd/SPAppstore 1.6.0](https://github.com/aaayd/SPAppstore/releases/tag/1.6.0)，版权归 aaayd，按 PolyForm Noncommercial 1.0.0 许可发布。已有 Homebrew 的车机也可以直接在 Homebrew 内更新。
+> Homebrew 由 [aaayd/SPAppstore](https://github.com/aaayd/SPAppstore) 发布。已有 Homebrew 的车机也可以直接在 Homebrew 内更新。
 
 ### 方式一：Homebrew 应用商店（推荐）
 
-在车机打开 **Homebrew（SPAppstore） → Repositories（仓库） → Add repository（添加仓库）**，输入：
+CarPlay Lab 目前为开发分支。[spappstore.json](spappstore.json) 暂无可发布的 CarPlay Lab 安装包；[packages/](packages/) 内的旧包属于原项目的历史版本。
 
-```
-LuSuAllen/SensusCarPlay-CN
-```
-
-或完整地址：
-
-```
-https://raw.githubusercontent.com/LuSuAllen/SensusCarPlay-CN/main/spappstore.json
-```
-
-添加后刷新，进入 **Apps（应用）** 页即可看到 **CarPlay+**，点 **Install / Update** 安装或更新。仓库清单是根目录的 [spappstore.json](spappstore.json)，安装包在 [packages/](packages/)。
+发布独立安装包后，可在车机的 **Homebrew → Repositories → Add repository** 输入本 fork 的开发分支地址 `wzuhyl/SensusCarPlay-Source@feature/cn-1.0.34-nav-audio-cluster`，随后在 Apps 页安装包 ID 为 `0x000000EB` 的 CarPlay Lab。
 
 ### 方式二：U 盘手动安装（VBF）
 
-1. 从 [Releases](https://github.com/LuSuAllen/SensusCarPlay-CN/releases) 下载 `SensusCarPlay_v1.0.28-beta-cn.vbf`，放到 U 盘任意文件夹（例如 `03_SensusCarPlay\`）。
-2. 把 U 盘插到车上，等几秒。
-3. 打开 **Homebrew → Repositories（仓库） → Install from USB（从 U 盘安装）**，进入对应文件夹，点该 VBF → **Install**。
-4. 安装由车机应用管理器接手，通常当场生效；若提示重启，则重启车机后生效。桌面会多出 CarPlay+ 图标。
+部署包需由本分支的 `out/package` 构建，并以 `CarPlayLab_v<版本>.vbf` 命名，参见 [构建与打包](docs/building.md)。发布后可使用 **Homebrew → Repositories → Install from USB** 安装。Homebrew 会读取 VBF 的应用清单并处理安装记录。
 
-`Install from USB` 不检查 part number 和版本字母，不需要联网；Homebrew 会读取 VBF 里的应用本体并自动装好启动图标。
+### 已安装的其他 CarPlay
 
-### 方式三：无 Homebrew 的冷启动封装安装（U 盘原生软件更新）⚠️ 待实车验证
+CarPlay Lab 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，首次安装需要重新设置及连接 iPhone。原有 CN 和上游的数据目录独立。
 
-> **状态：待验证。** 该 VBF 已构建并通过格式/校验脚本检查，但尚未在车机上实装；欢迎上车测试后反馈结果（或失败提示）。
+切换接收器前，关闭原应用的随车启动，停止连接并退出应用界面，再连接 CarPlay Lab。若原接收器仍运行，新的接收器将提示无法同时启动。U 盘根目录的 `CarPlayLab-off.txt` 可以单独关闭 CarPlay Lab 的随车启动。
 
-没有安装 Homebrew 的车机也可以安装：把封装成“软件件更新”格式的 VBF 放到 U 盘根目录，车机会弹出更新提示，确认安装后**下车断电锁车**几分钟，冷启动后应用即被安装。
-
-> **1.0.16 起不再提供新的冷启动封装**（外壳版本字母 `ZZ` 已用尽）；最新可用的冷启动封装是 `SensusCarPlay_v1.0.15-beta-cn_coldstart.vbf`（载荷为 1.0.15，应用版本 56）。
-
-1. 从 [Releases](https://github.com/LuSuAllen/SensusCarPlay-CN/releases) 下载 `SensusCarPlay_v1.0.15-beta-cn_coldstart.vbf`，放到 FAT32 U 盘的**根目录**（不要放进子文件夹，也不要和别的 VBF 同时放根目录）。
-2. 把 U 盘插到车机 USB 口，等车机弹出软件更新提示（与官方软件更新相同）→ 确认安装 → 等待完成。
-3. 拔掉 U 盘，**下车、熄火锁车**，等 5 分钟以上让车机彻底断电。
-4. 重新上车启动，在应用列表/桌面查找 CarPlay+ 并打开。
-
-说明与限制：
-
-* 这个 VBF 沿用社区 App Store 使用的 `31494215` 软件件外壳（VBF 2.5、EXE），载荷为本仓库 1.0.15-beta-cn 的应用包（`0x000000E9.zip`）；软件件版本字母为 `ZZ`（高于 0.14.5 封装的 `HZ`、0.14.6 的 `IA`、1.0.0 的 `IB`、1.0.1 的 `IC`、1.0.11 的 `ZW`、1.0.12 的 `ZX`、1.0.13 的 `ZY` 与 App Store v18 的 `GI`），以避开“已有更新版本”的拒绝。
-* 如果车机上 `31494215` 记录的版本已经高于 `ZZ`（或之后装过更高版本），原生更新会拒绝以“已有更新版本”为由的安装，此时只能改用方式一或方式二。
-* **此路径尚未在实车上验证**，封装格式参考社区 App Store（OpenSensus）的 VBF；上车测试后请反馈结果。
-* 封装与校验脚本在 [tools/coldstart/](tools/coldstart/)：`build_coldstart.py`（由任意可用的 31494215 外壳 + 本仓库应用 zip 重建）与 `verify_coldstart.py`（独立校验 CRC/描述符/应用包）。
-
-### 手动装过之后如何更新
-
-0.14.5 及之后的版本首次启动时会把自身版本（PackageID `0x000000EA`、`versionCode`、构建号）写入 Homebrew 的 `\HDD3\Qt\0x000000C1\data\installed.json`，并带上本仓库地址。只要在 Homebrew 里按方式一添加了 `LuSuAllen/SensusCarPlay-CN` 仓库，就能看到更新并一键升级。
-
-* 如果当前手动安装的是 0.14.4 或更早版本（没有自动登记逻辑），请先用 VBF 安装一次 0.14.6 或更新版本；之后即可在 Homebrew 内更新。
-* 在 Homebrew 的 **Installed（已安装）** 里也可以回退旧版本或卸载。
+无 Homebrew 的历史冷启动封装属于原 CN 版本，当前 fork 未发布新的冷启动封装。
 
 ### 版本号
 
-* 应用版本：`app.conf` 的 `Version` / `VersionName`（当前版本 `78` / `1.0.34-beta-cn`）；`31667039` 这一 part 上本版使用 `DO`，当前字母记录在 `tools/vbf-version.conf`（CI 的 Build workflow 也从这里读取）。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
+* 应用版本：`app.conf` 的 `Version` / `VersionName`（当前 `78` / `1.0.34-beta-cn`）；`31667039` 部署型 VBF 外壳的 CN 历史字母为 `DO`，台账位于 `tools/vbf-version.conf`。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
 * 冷启动封装外壳版本字母：1.0.16 起不再提供新的冷启动封装（最后为 1.0.15 的 `ZZ`，外壳字母已用尽）；台账同样见 [docs/versioning.md](docs/versioning.md)。
-* **请勿随意修改 `PackageID`**（本分支已改为 `0x000000EA`，上游为 `0x000000E9`），它是应用在车机上的身份和目录；修改后会使用新的数据目录（`\HDD3\Qt\0x000000EA\data\`）。
+* 本 fork 固定使用 `0x000000EB`，其应用身份和数据目录独立于 CN 的 `0x000000EA` 与上游的 `0x000000E9`。
 
 ## 使用
 
-1. 插上数据线，打开 CarPlay+（或启动后自动连接）。首次连接按提示在 iPhone 上解锁并允许 CarPlay。
+1. 插上数据线，打开 CarPlay Lab（或启动后自动连接）。首次连接按提示在 iPhone 上解锁并允许 CarPlay。
 2. 应用启动后会自动开始有线连接；如果没连上，点 **连接 CarPlay**，然后解锁 iPhone 并插线。
 3. 回到桌面时磁贴显示状态卡片；实时投屏时磁贴只保留小图标标题条和状态提示，点标题栏或卡片可回到全屏。车机 Home 键只会最小化到磁贴，不会自动抢回全屏；投屏中点击 iPhone 上的车辆/App 图标会打开应用主页，点「返回 CarPlay」回到投屏。
 4. 拔掉数据线约 2 秒内会判定断开并显示「已断开 / 等待重连」，重新插好并解锁 iPhone 会自动恢复；也可以点 **重新连接**。接收器停止时会先发布断开状态并限时收尾，旧接收器未退出时新连接不会直接报错。
@@ -147,18 +113,18 @@ https://raw.githubusercontent.com/LuSuAllen/SensusCarPlay-CN/main/spappstore.jso
 1. 在车机设置里关闭“Apple CarPlay 自动启动”。
 2. 插上 iPhone，手动打开一次车机自带的 CarPlay。
 3. 拔掉 iPhone。
-4. 打开 CarPlay+，点击 **连接 CarPlay**。
+4. 打开 CarPlay Lab，点击 **连接 CarPlay**。
 5. 此时再插上 iPhone。
 
-这只是绕行办法，不一定每台车都有效。如果无效，请带上车型与年份、IHU 版本、iOS 版本，以及 **工程模式 → 保存日志到 U 盘** 的日志报告到 [本仓库 Issues](https://github.com/LuSuAllen/SensusCarPlay-CN/issues) 反馈。
+这只是绕行办法，不一定每台车都有效。如果无效，请带上车型与年份、IHU 版本、iOS 版本，以及 **工程模式 → 保存日志到 U 盘** 的日志报告到 [本 fork](https://github.com/wzuhyl/SensusCarPlay-Source) 反馈。
 
 ## 构建与测试
 
 需要 Python 3.9 或更新版本；运行测试需要 macOS 与 clang，以及 FFmpeg 和 OpenSSL。
 
 ```sh
-git clone https://github.com/LuSuAllen/SensusCarPlay-CN
-cd SensusCarPlay-CN
+git clone --branch feature/cn-1.0.34-nav-audio-cluster https://github.com/wzuhyl/SensusCarPlay-Source.git
+cd SensusCarPlay-Source
 pip install -r requirements.txt
 python build.py
 bash tests/run.sh

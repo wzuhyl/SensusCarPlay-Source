@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 /* Android Open Accessory probe for the IHU.
  *
  * Tries whether the unit's own USB driver (aoap.dll, device "AOA1:") can switch
@@ -364,7 +365,7 @@ static int awaitAccessory(DWORD ms, const found *p) {
 
 static DWORD __stdcall work(void *) {
   stage = 0;
-    AOA(L"[aoa] ==== probe start (CarPlay+ 1.0.30-beta-cn) ====");
+    AOA(L"[aoa] ==== probe start (" APP_NAME_W L" 1.0.34-beta-cn) ====");
   open_aoa();
   listDevices();
   if(aoa == INVALID_HANDLE_VALUE) {

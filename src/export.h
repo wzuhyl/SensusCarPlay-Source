@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 // Copies the report to the first stick that takes files: a phone in the other socket may
 // be in the list as well. 1 done, 2 no stick, 3 failed.
 namespace stick {
@@ -59,10 +60,11 @@ static const struct { const wchar_t *name; bool dated; } reportFiles[]={
     {L"names.txt",false}};
 static bool accepts(const wchar_t *targetRoot) {
     wchar_t proba[330];
-    wsprintfW(proba,L"%s\\proba.tmp",targetRoot);
+    wsprintfW(proba,L"%s\\" APP_PREFIX_W L"-probe.tmp",targetRoot);
     HANDLE out=CreateFileW(proba,GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
+    constexpr DWORD bytes=sizeof(APP_PREFIX_W)-sizeof(wchar_t);
     DWORD put=0;
-    const bool ok=out!=INVALID_HANDLE_VALUE && WriteFile(out,L"SensusCarPlay",26,&put,0) && put==26 && FlushFileBuffers(out);
+    const bool ok=out!=INVALID_HANDLE_VALUE && WriteFile(out,APP_PREFIX_W,bytes,&put,0) && put==bytes && FlushFileBuffers(out);
     if(out!=INVALID_HANDLE_VALUE) { CloseHandle(out); DeleteFileW(proba); }
     return ok;
 }
@@ -90,7 +92,7 @@ static unsigned run(const wchar_t *base) {
         if(!(entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) || !isUhName(entry.cFileName)) continue;
         wsprintfW(dir,L"\\%s",entry.cFileName);
         if(!accepts(dir)) continue;
-        wsprintfW(folder,L"\\%s\\SensusCarPlay",entry.cFileName);
+        wsprintfW(folder,L"\\%s\\" APP_PREFIX_W,entry.cFileName);
         CreateDirectoryW(folder,0);
         break;
     } while(FindNextFileW(h,&entry));
@@ -112,7 +114,7 @@ static unsigned runAll(const wchar_t *base,unsigned *okTargets) {
         targets++;
         wsprintfW(dir,L"\\%s",entry.cFileName);
         if(!accepts(dir)) { ihu_log(L"[stick] %s not writable",dir); continue; }
-        wsprintfW(sub,L"%s\\SensusCarPlay",dir);
+        wsprintfW(sub,L"%s\\" APP_PREFIX_W,dir);
         CreateDirectoryW(sub,0);
         if(saveInto(sub,base)) okCount++;
     } while(FindNextFileW(h,&entry));

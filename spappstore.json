@@ -1,43 +1,6 @@
 {
   "format": 1,
-  "name": "CarPlay+",
-  "discoverable": true,
-  "apps": [
-    {
-      "id": "0x000000EA",
-      "name": "CarPlay+",
-      "version": "1.0.28-beta-cn",
-      "versionCode": 71,
-      "summary": "1.0.28-beta-cn：修复有线 CarLife 探测握手（AOA 配件身份 Baidu/CarLife，外层头与内层消息分两次 Bulk OUT，独立读线程，4.1 被明确拒绝时自动降级 3.0，DEVICE_INFO 诊断）；包含 1.0.27 的实时磁贴（Live CarPlay tile）、原车导航音频修复（Notice 0x13 / RG Output2）、CarLife 4.1/3.0 探测与 1.0.25 界面/设置/主题改版；保留中控全屏 CarPlay、仪表地图与车况卡片、方向盘按键与音乐输出切换、基于 LIVI；中文界面。",
-      "author": "SensusPlay",
-      "url": "packages/0x000000EA-1.0.28-beta-cn.zip",
-      "size": 524896,
-      "sha256": "423f9a5532fdfec70c802246e7ca7d338659872c0cfc54988a0936f4a866a84a",
-      "ihu": [
-        "3.2"
-      ],
-      "versions": [
-        {
-          "version": "1.0.27-beta-cn",
-          "versionCode": 70,
-          "url": "packages/0x000000EA-1.0.27-beta-cn.zip",
-          "size": 522033,
-          "sha256": "bd4ecf38b2c821233ca57b73c4b953d3961333fda4ff55852bd1774c3292dbb4",
-          "ihu": [
-            "3.2"
-          ]
-        },
-        {
-          "version": "1.0.26-beta-cn",
-          "versionCode": 69,
-          "url": "packages/0x000000EA-1.0.26-beta-cn.zip",
-          "size": 513581,
-          "sha256": "9fcd82d1100fd7ad67915f2d4a285a8c5d5ce41c510599020f34ea95ceacc6a5",
-          "ihu": [
-            "3.2"
-          ]
-        }
-      ]
-    }
-  ]
+  "name": "CarPlay Lab",
+  "discoverable": false,
+  "apps": []
 }

@@ -7,16 +7,20 @@ Checks, independently of the builder:
   - LZSS 0x10 streams decompress; descriptor Z/L/C/a/l/i are consistent
   - the payload zip extracts and its ManifestFile.ini is the expected app
 
-Usage: verify_coldstart.py <file.vbf> [--package-id 0x000000E9] [--app-version 58]
+Usage: verify_coldstart.py <file.vbf> [--package-id ID] [--app-version N]
+The expected package and version default to app.conf.
 """
 import argparse
 import binascii
 import io
+from pathlib import Path
 import re
 import struct
 import sys
 import zipfile
 import zlib
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app_config import read_app_conf
 
 
 class Bits:
@@ -73,10 +77,11 @@ def lzss_decompress(d):
 
 
 def main():
+    config = read_app_conf()
     ap = argparse.ArgumentParser()
     ap.add_argument("vbf")
-    ap.add_argument("--package-id", default="0x000000EA")
-    ap.add_argument("--app-version", default="58")
+    ap.add_argument("--package-id", default=config['PackageID'])
+    ap.add_argument("--app-version", default=config['Version'])
     a = ap.parse_args()
     b = open(a.vbf, "rb").read()
     m = re.search(rb"file_checksum = 0x([0-9A-Fa-f]{8});\r\n}", b)
@@ -142,6 +147,7 @@ def main():
     av = re.search(r"ApplicationVersion\s*=\s*(\d+)", t).group(1)
     exe = re.search(r"ViewProcessName\s*=\s*(\S+)", t).group(1).strip('"')
     assert pid.lower() == a.package_id.lower(), "PackageID %s" % pid
+    assert fentries[1][0].lower() == (pid + '.zip').lower(), "ZIP destination does not match PackageID"
     assert av == a.app_version, "ApplicationVersion %s" % av
     import json
     info = json.loads(z.read("store.json").decode("utf-8"))

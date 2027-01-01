@@ -30,6 +30,7 @@ concurrency:
 
 jobs:
   sync:
+    if: ${{ vars.GITEE_REPO != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -51,7 +52,7 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           TAG_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_ref || '' }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITEE_REPO: ${{ vars.GITEE_REPO || 'lusuallen/SensusCarPlay-CN' }}
+          GITEE_REPO: ${{ vars.GITEE_REPO }}
           GITEE_TAG_WAIT_SECONDS: ${{ vars.GITEE_TAG_WAIT_SECONDS || '900' }}
           GITEE_TAG_POLL_SECONDS: ${{ vars.GITEE_TAG_POLL_SECONDS || '15' }}
           GITHUB_TOKEN: ${{ github.token }}

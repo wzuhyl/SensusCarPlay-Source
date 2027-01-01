@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 // When CarPlay is chosen in the list on the driver display, the radio puts its own CarPlay into the fourth tile and ends
 // the app that was there: ours, and with its window the sound. The phone and the map stay, they are the receiver's.
 // Here the radio is asked to open the app again, as Homebrew does it for "Start with car" (SPAppstore, core/platform).
@@ -38,14 +39,14 @@ static bool library() {
 static void open() {
     alignas(8) static unsigned id[16];                    // an object of the radio's, which it takes apart itself
     const unsigned t=GetTickCount();
-    text(id,L"0x000000ea");
+    text(id,APP_ARBITER_ID);
     if(opens) opens();
     const int e=activate(id,0);
     ihu_log(L"[reopen] the radio is asked to open our app, time %u: %d (0 is good), %u ms",tries,e,GetTickCount()-t);
 }
 static void close() {
     alignas(8) static unsigned id[16];
-    text(id,L"0x000000ea");
+    text(id,APP_ARBITER_ID);
     const int e=deactivate(id);
     ihu_log(L"[reopen] our app runs unseen; the radio is asked to end ours: %d (0 is good)",e);
 }

@@ -1,6 +1,6 @@
 # Gitee Release 自动同步
 
-`/gitee-release-sync` 工作流在 GitHub Release **published** 时，把同一个 Release 同步到 Gitee 镜像仓库 `lusuallen/SensusCarPlay-CN`：
+`Gitee Release Sync` 工作流配置目标仓库后，在 GitHub Release **published** 时，把同一个 Release 同步到该 Gitee 镜像仓库：
 
 - tag（必须已由 Gitee 镜像仓库存在，或通过 `tag_ref` 补齐）
 - 标题 `name`
@@ -12,12 +12,12 @@
 
 ## 一次性配置
 
-在 GitHub 仓库 `LuSuAllen/SensusCarPlay-CN` → **Settings → Secrets and variables → Actions** 配置：
+在本 fork 的 GitHub 仓库 → **Settings → Secrets and variables → Actions** 配置：
 
 | 名称 | 类型 | 是否必填 | 说明 |
 | --- | --- | --- | --- |
 | `GITEE_TOKEN` | Secret | 必填 | Gitee 私人令牌。令牌所属账号必须对 Gitee 仓库有写权限；生成令牌时勾选 **projects** 权限（Gitee 的仓库/Issue/Release 接口都归在该权限下）。 |
-| `GITEE_REPO` | Variable | 可选 | Gitee 目标仓库，默认 `lusuallen/SensusCarPlay-CN`。 |
+| `GITEE_REPO` | Variable | 必填 | fork 自己的 Gitee 目标仓库；空值时跳过同步。 |
 | `GITEE_TAG_WAIT_SECONDS` | Variable | 可选 | 等待 Gitee 镜像 tag 出现的最大秒数，默认 `900`。 |
 | `GITEE_TAG_POLL_SECONDS` | Variable | 可选 | 等待 tag 的轮询间隔秒数，默认 `15`。 |
 
@@ -89,7 +89,7 @@ GITEE_TOKEN=xxx GITHUB_TOKEN=xxx python tools/sync_gitee_release.py --tag v1.0.1
 | `--tag` | 环境变量 `TAG` | GitHub Release tag |
 | `--tag-ref` | 环境变量 `TAG_REF` | Gitee 缺 tag 时用于创建 tag 的 GitHub ref |
 | `--github-repo` | `GITHUB_REPOSITORY` | `owner/repo` |
-| `--gitee-repo` | `GITEE_REPO` 或 `lusuallen/SensusCarPlay-CN` | Gitee `owner/repo` |
+| `--gitee-repo` | `GITEE_REPO` | Gitee `owner/repo`，必须明确提供 |
 | `--gitee-api` | `GITEE_API_URL` 或 `https://gitee.com/api/v5` | Gitee API 基地址 |
 | `--github-api` | `GITHUB_API_URL` 或 `https://api.github.com` | GitHub API 基地址 |
 | `--wait-tag-seconds` | `GITEE_TAG_WAIT_SECONDS` 或 `900` | 等待 Gitee tag 出现的最长秒数 |

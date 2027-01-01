@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 // Bonjour. Tells the phone of our receiver, looks for the phone's CarPlay service and asks
 // it over HTTP to connect to us, as the factory receiver does. On a thread of its own.
 namespace finder {
@@ -12,7 +13,7 @@ static struct {
     int (*process)(Ref);
     void (*close)(Ref);
 } api;
-enum : unsigned { FirstPort=52280, Ports=16 };            // by which we go out to the phone
+enum : unsigned { FirstPort=appid::OutgoingFirst, Ports=16 };            // by which we go out to the phone
 static check::Status *status;
 static volatile unsigned stop,joined;
 static unsigned door;                                     // of our receiver

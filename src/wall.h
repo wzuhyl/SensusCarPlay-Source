@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 // The radio's firewall (Windows Filtering Platform). Lets the phone in to our doors and us out
 // to the phone, and keeps the phone from the factory receiver's door 7000 meanwhile. The
 // session is a dynamic one: all rules are gone when it is closed or this program ends.
@@ -18,7 +19,7 @@ static const Guid In4={0xe1cd9fe7,0xf4b5,0x4273,{0x96,0xc0,0x59,0x2e,0x48,0x7b,0
     Out4={0xc38d57d1,0x05a7,0x4c33,{0x90,0x4f,0x7f,0xbc,0xee,0xe6,0x0e,0x82}},
     Protocol={0x3971ef2b,0x623e,0x4f9a,{0x8c,0xb1,0x6e,0x79,0xb8,0x06,0xb9,0xa7}},LocalPort={0x0c1ba1af,0x5765,0x453f,{0xaf,0x22,0xa8,0xf7,0x91,0xac,0x77,0x5b}},
     RemotePort={0xc35a604d,0xd22b,0x4e1a,{0x91,0xb4,0x68,0xf6,0x74,0xee,0x67,0x4b}};
-static Guid ours={0x3b0e8d52,0,0,{0xa3,0x7c,0x53,0x43,0x50,0x4c,0x00,0xea}};
+static Guid ours={0x3b0e8d52,0,0,{0xa3,0x7c,0x53,0x43,0x50,0x4c,0x00,appid::PackageByte}};
 static HANDLE engine;
 static DWORD (*addFilter)(HANDLE,const Filter*,void*,void*);
 static DWORD (*closeEngine)(HANDLE);
@@ -30,7 +31,7 @@ static unsigned one(const Guid &layer,unsigned protocol,bool local,unsigned port
     memset(c,0,sizeof c); memset(&f,0,sizeof f);
     c[0].field=Protocol; c[0].value.type=1; c[0].value.u=protocol;
     c[1].field=local?LocalPort:RemotePort; c[1].value.type=2; c[1].value.u=port;
-    f.name=f.text=L"SensusCarPlay";
+    f.name=f.text=APP_PREFIX_W;
     f.flags=allow?8:0;                                   // a permit that no other rule takes back
     f.layer=layer; f.sublayer=ours;
     f.weight.type=4; f.weight.p=allow?high:low;
@@ -57,7 +58,7 @@ static unsigned open() {
     }
     if(!start || !closeEngine || !addLayer || !addFilter) return 127;
     static Session s; static Layer l;
-    s.name=s.text=l.name=l.text=L"SensusCarPlay"; s.flags=1;
+    s.name=s.text=l.name=l.text=APP_PREFIX_W; s.flags=1;
     unsigned e=start(0,10,0,&s,&engine);
     if(e) { engine=0; return e; }
     const unsigned t=GetTickCount();

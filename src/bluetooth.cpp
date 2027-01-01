@@ -1,9 +1,10 @@
-// SensusCarPlayBluetooth.exe: the way to CarPlay without a cable, as a program of its own, so that neither a
+// CarPlayLabBluetooth.exe: the way to CarPlay without a cable, as a program of its own, so that neither a
 // crash nor what it does to the car's Bluetooth outlives it or touches the receiver. Started by the app.
 #include <ihu/ihu.h>
 static unsigned begun;
 #define ihu_log(text,...) ihu_log(L"%u " text,GetTickCount()-begun,##__VA_ARGS__)
 #include "shared.h"
+#include "runlock.h"
 #include "bluetooth.h"
 #include "hotspot.h"
 #include "source.h"
@@ -17,9 +18,17 @@ extern "C" int ihu_main(void) {
     int n=(int)GetModuleFileNameW(0,base,260);
     for(int level=0;level<2;level++) { if(level) n--; while(n>0 && base[n-1]!=L'\\') n--; }
     base[n]=0;
-    SetLastError(0);
-    CreateMutexW(0,FALSE,L"SensusCarPlayBluetoothRun");
-    if(GetLastError()==183) return 1;
+    runlock::Guard only;
+    const auto lock=only.open(appid::BluetoothMutex,appid::BluetoothGuard);
+    if(lock!=runlock::Ready) {
+        if(lock==runlock::OtherBusy && shared::open()) {
+            ihu_log(L"[bluetooth] the original CarPlay Bluetooth helper is running");
+            shared::area->blue.error=183;
+            shared::area->stop=1;
+            __atomic_store_n(&shared::area->blue.done,1u,__ATOMIC_RELEASE);
+        }
+        return 1;
+    }
     check::path(file,base,L"bluetooth.txt");
     wchar_t prev[320];
     check::path(prev,base,L"bluetooth_prev.txt");
@@ -28,7 +37,7 @@ extern "C" int ihu_main(void) {
     DeleteFileW(file);
     ihu_log_to_file(file);
     begun=GetTickCount();
-    ihu_log(L"[bluetooth] SensusCarPlay 1.0.34-beta-cn");
+    ihu_log(L"[bluetooth] " APP_PREFIX_W L" 1.0.34-beta-cn");
     static const wchar_t *const reports[]={L"bluetooth.txt"};
     live::begin(base,reports,1,0);
     source::repair(base);                                 // a test cut short last time may have left the car's internet switched

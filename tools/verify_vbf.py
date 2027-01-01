@@ -2,7 +2,7 @@
 """检查部署型 VBF 的格式、应用清单、图标与 ARM PE，按 Homebrew 自带 reader（core/util/vbf.c）的视角校验。
 
 用法:
-  python tools/verify_vbf.py <file.vbf> [--app-version N] [--deploy-vbf PATH]
+  python tools/verify_vbf.py <file.vbf> [--app-version N] [--package-id ID] [--deploy-vbf PATH]
 
 需要 SPAppstore 的 deploy-vbf.py；默认在旧工作区 SPAppstore/tools 下寻找，
 也可用 --deploy-vbf 或环境变量 SENSUS_DEPLOY_VBF 指定。
@@ -13,6 +13,7 @@ import os
 import re
 import struct
 import sys
+from app_config import read_app_conf
 
 OLD = os.environ.get("SENSUS_OLD_WORKSPACE", r"C:\Users\lusuallen\.agents-anywhere\workspaces\2026-12-26\de6ccfc0")
 
@@ -64,8 +65,11 @@ def runs_here(data):
 
 
 def main():
+    config = read_app_conf()
     ap = argparse.ArgumentParser()
-    ap.add_argument("vbf", nargs="?", default=os.path.join(OLD, "fix", "sensusplay-1.0.17", "SensusCarPlay_v1.0.17-beta-cn.vbf"))
+    ap.add_argument("vbf")
+    ap.add_argument("--package-id", type=lambda value: int(value, 0), default=int(config['PackageID'], 0))
+    ap.add_argument("--view-process", help="历史安装包的 ViewProcessName")
     ap.add_argument("--app-version", help="期望的 ApplicationVersion（默认只打印不校验）")
     ap.add_argument("--deploy-vbf", default=os.environ.get("SENSUS_DEPLOY_VBF", os.path.join(OLD, "SPAppstore", "tools", "deploy-vbf.py")))
     a = ap.parse_args()
@@ -96,7 +100,7 @@ def main():
             else:
                 print("  skip           %s" % fname)
     ids = set(pid for pid in [in_app(m["P"], f[0])[1] if in_app(m["P"], f[0]) else None for m in mods for f in m["files"]] if pid)
-    assert ids == {0xEA}, ids
+    assert ids == {a.package_id}, ids
 
     print("app entries: %d" % len(app))
     mf = app["ManifestFile.ini"]
@@ -110,8 +114,15 @@ def main():
     print("  PackageID=%#010x name=%s version=%s view=%s build=%s" % (
         pid, get("ApplicationName"), get("ApplicationVersion"), get("ViewProcessName"),
         re.search(r'BuildVersion\s*=\s*"([^"]+)"', t).group(1) if re.search(r'BuildVersion\s*=\s*"([^"]+)"', t) else ""))
-    assert pid == 0xEA
-    assert get("ViewProcessName") == "SensusCarPlay.exe"
+    assert pid == a.package_id
+    expected_view = a.view_process
+    if pid == int(config['PackageID'], 0):
+        assert get("ApplicationName") == config['ApplicationName']
+        assert get("PartNumber") == config['PartNumber']
+        expected_view = config['ViewProcess']
+        assert config['SleepingService'] in app and config['BluetoothProcess'] in app
+    if expected_view:
+        assert get("ViewProcessName") == expected_view
     assert get("ViewProcessName") in app, "view exe missing from VBF"
     assert get("IconPath") in app and get("IconPathOTA") in app, "icons missing"
     assert runs_here(app[get("ViewProcessName")]), "view exe is not an ARM PE"
@@ -127,7 +138,7 @@ def main():
     assert "ServiceProcessName" not in t
     for rel in app:
         assert rel and not rel.startswith("/") and "\\" not in rel and ".." not in rel.split("/") and ":" not in rel and len(rel) <= 180, rel
-    print("OK: Homebrew would see app 0xEA SensusCarPlay, %d files, manifest/icon/view all valid" % len(app))
+    print("OK: Homebrew would see app 0x%08X %s, %d files, manifest/icon/view all valid" % (pid, get("ApplicationName"), len(app)))
 
 
 if __name__ == "__main__":

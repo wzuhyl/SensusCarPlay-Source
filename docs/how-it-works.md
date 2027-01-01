@@ -6,8 +6,8 @@ All of this was found out on one IHU 3.2 and with one iPhone. The code is the re
 
 | | |
 |---|---|
-| `SensusCarPlayReceiver.exe` | talks to the phone, decodes the map and draws it on the driver display. It goes on when the radio closes the app |
-| `SensusCarPlay.exe` | the app with its Qt window: decodes and draws the centre picture, passes on touches, plays and records |
+| `CarPlayLabReceiver.exe` | talks to the phone, decodes the map and draws it on the driver display. It goes on when the radio closes the app |
+| `CarPlayLab.exe` | the app with its Qt window: decodes and draws the centre picture, passes on touches, plays and records |
 
 They share a piece of memory ([shared.h](../src/shared.h)): the centre pictures, the finger, the sound both ways, and the state.
 
@@ -18,7 +18,7 @@ They share a piece of memory ([shared.h](../src/shared.h)): the centre pictures,
 The cable gives a network between the phone and the radio. Over Bonjour the receiver announces itself as `_airplay._tcp`, looks for the phone's
 CarPlay service, and asks it over HTTP (`/ctrl-int/1/connect`) to connect to our number.
 
-The radio's firewall (Windows Filtering Platform) lets nobody in to an unknown port. Our rules let the phone in to our ports, from 52100
+The radio's firewall (Windows Filtering Platform) lets nobody in to an unknown port. Our rules let the phone in to the fork's listening ports, from 52400
 on, and keep it from port 7000, the car's receiver. The session with the firewall is a dynamic one: the rules are gone when the program ends,
 also after a crash. The door of the car's receiver is shut only if ours is open.
 
@@ -207,7 +207,7 @@ Whatever goes wrong, the app has to open again:
 - The first thing the service does is to put the line to sleep. It comes back once the app's window was seen to open while the service runs.
 - After two starts that were bad, or without that window, the switch goes off.
 - Once it has worked the line stays. If the window later does not come although the radio was asked for it, it sleeps again.
-- A file or folder on a USB stick whose name begins with `SensusCarPlay-off` turns it off and gets the reports.
+- A file or folder on a USB stick whose name begins with `CarPlayLab-off` turns it off and gets the reports.
 
 There is a second way: an app that was in the fourth tile is opened by the radio after some 70 seconds, and listens for the phone then if the switch is on. When the phone comes and
 there is no window, QtArbiter is asked to open it.

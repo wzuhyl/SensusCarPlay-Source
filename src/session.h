@@ -26,7 +26,7 @@ static const char MainId[]="4d6f1f5e-5a0c-4c57-9d5b-0c1b7e2a0001",MapId[]="4d6f1
 static const char ListType[]="application/x-apple-binary-plist";
 enum : unsigned { Width=shared::MainWidth, Height=shared::MainHeight };
 static bool openDoors() {
-    for(unsigned base=52100;base<52200;base+=20) {
+    for(unsigned base=appid::ListenFirst;base<appid::ListenEnd;base+=20) {
         unsigned i=0;
         for(;i<Doors;i++) if((door[i]=sock::door(port[i]=base+i,i>=Clock))==None) break;
         if(i==Doors) return true;
@@ -273,7 +273,7 @@ static void device(Node *to,const char *id,const char *name,const u8 *d,unsigned
 }
 static char macText[18];
 static void makeMac() { const char *h="0123456789ABCDEF"; for(int i=0;i<6;i++) { macText[3*i]=h[pairing::me.mac[i]>>4]; macText[3*i+1]=h[pairing::me.mac[i]&15]; macText[3*i+2]=i<5?':':0; } }
-static const char Name[]="CarPlay+",Version[]="950.7.1";
+static const char Name[]=APP_NAME,Version[]="950.7.1";
 static const Big Features=0x6144540380ull;
 static unsigned info() {
     if(!status->now) cluster::read();                      // never in the middle of a session

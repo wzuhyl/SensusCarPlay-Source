@@ -2,6 +2,7 @@
 // What the receiver and the app share: the pictures for the middle screen, the finger,
 // and how far the receiver is. Both open it by name; it lives while one of them does.
 #include "status.h"
+#include "appid.h"
 #include "queue.h"
 namespace shared {
 // Sound on its way: one side puts, the other takes. Each new stream starts at a sample boundary.
@@ -125,7 +126,7 @@ static bool open() {
     auto create=lib ? (HANDLE(*)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*))GetProcAddressW(lib,L"CreateFileMappingW") : 0;
     auto map=lib ? (void*(*)(HANDLE,DWORD,DWORD,DWORD,DWORD))GetProcAddressW(lib,L"MapViewOfFile") : 0;
     if(!create || !map) return false;
-    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),L"SensusCarPlayArea33");
+    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area33");
     if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
     if(!area) ihu_log(L"[shared] no memory, error %u",GetLastError());
     return area!=0;

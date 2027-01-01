@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""The release of this version for Homebrew (klusekP/SensusCarPlay). GitHub runs it; it changes nothing on GitHub by itself.
+"""Prepare this version for the fork's Homebrew repository without publishing it.
 
   release.py check                         the version is the same everywhere and README.homebrew.md has English notes for it
   release.py new <homebrew>                prints new=true when app.conf is newer than what that folder has, and the version
   release.py make <homebrew> <package> <repo-tool.py>
                                            puts package, notes and a copy of the source into that folder
 
-<homebrew> is a checkout of klusekP/SensusCarPlay, <package> what build.py has left in out/package."""
+<homebrew> is the target Homebrew repository, <package> what build.py has left in out/package."""
 import json
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from app_config import read_app_conf
 
 root = Path(__file__).resolve().parent.parent
-APP = '0x000000EA'
+APP = read_app_conf()['PackageID']
 NOTES = 'README.homebrew.md'
 # What the copy of the source consists of
 FOLDERS = ['src', 'qml', 'tests', 'third_party', 'host', 'tools', 'ihu']
@@ -65,8 +66,9 @@ def make(repo, package, tool):
     check()
     built = (package/'ManifestFile.ini').read_bytes()
     built = built.decode('utf-16' if built[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8', 'replace')
-    if name not in built:
-        sys.exit(f'{package} is not {name}')
+    pid = re.search(r'^PackageID\s*=\s*(0x[0-9A-Fa-f]+)', built, re.M)
+    if name not in built or not pid or int(pid[1], 16) != int(APP, 16):
+        sys.exit(f'{package} is not {APP} {name}')
     for action in (['add', repo, package, '--ihu', '3.2'], ['check', repo]):
         subprocess.check_call([sys.executable, str(tool), *map(str, action)])
     if published(repo) != code:

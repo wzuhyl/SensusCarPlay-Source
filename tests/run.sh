@@ -26,11 +26,12 @@ run voice-handoff "$T/voice" handoff
 run voice-format "$T/voice" format
 run session-layout-failure "$T/host" --layout-failure
 run session-video-recovery "$T/host" --video-recovery
-for way in programs service send-timeout; do run receiver-$way "$T/receiver" $way; done
+for way in programs service send-timeout identity; do run receiver-$way "$T/receiver" $way; done
 run preview "$P" preview.py --test
 run qml51 "$P" tests/qml51.py
 run paint "$P" tests/paint.py
 run icons "$P" tests/icons.py
+run identity "$P" tests/identity.py
 bad=0
 finish() {
 for i in "${!ids[@]}"; do if wait "${ids[$i]}"; then echo "ok   ${names[$i]}"; else echo "BAD  ${names[$i]}: $T/${names[$i]}.out"; bad=1; fi; done

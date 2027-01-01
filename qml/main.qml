@@ -71,7 +71,7 @@ Item {
     property int carTyres: 0
     // 随车启动（上游 1.0.0）：开关状态与保存失败提示
 property int autoStart: 0
-    // 设置页（连接前与从 CarPlay 的 CarPlay+ 图标回到主界面后都可以进入）
+    // 设置页（连接前与从 CarPlay 的 CarPlay Lab 图标回到主界面后都可以进入）
     property int mapView: 0                              // 仪表显示：0 地图 + 导航，1 仅地图，2 仅导航
     property int mapSide: 3                              // 导航提示位置：0 自动，1 左，2 右，3 顶
     property int mapEta: 1                               // 仪表地图显示到达剩余时间
@@ -81,7 +81,7 @@ property int autoStart: 0
     property int audioRoute: 1                           // CarPlay 声音：0 原车导航，1 媒体音频，2 语音助手音频
     property int audioDuck: 2                            // 导航播报时压低媒体音量：0 不压低，1 轻微，2 标准，3 深度
     property int fpsBadge: 0                             // 工程模式：角落显示实时帧率角标
-    property int appHome: 0                              // 从 CarPlay 的 CarPlay+ 图标回到应用主界面
+    property int appHome: 0                              // 从 CarPlay 的 CarPlay Lab 图标回到应用主界面
     property bool showSettings: false                    // 设置页是否打开
     property bool trackSettings: false                   // 车机上把设置页开/关同步给宿主（preview 默认不发送）
     property bool videoVisible: !!playing && (!!full || !!tileVideo) && !root.appHome && !root.showSettings
@@ -130,7 +130,7 @@ property int autoFailed: 0                           // 1 无法修改，2 自�
     property int savedCount: 0      // 最近一次成功写入的存储位置个数
     property bool engLogOpen: false // 工程模式里的全屏实时日志页
     property string logTail: ""     // 车机内存里的最新日志尾部
-    property string aoaSaveText: exportState===1 ? (" 日志已写入 " + savedCount + " 个存储位置（U 盘 / MTP 手机的 SensusCarPlay 文件夹）。") : exportState===3 ? " 保存失败：存储位置不可写。" : (stickReady ? " 可点下方“保存日志到手机”按钮随时导出。" : " 手机需切到「文件传输(MTP)」或插 U 盘才能落盘；也可打开「实时日志」直接看。")
+    property string aoaSaveText: exportState===1 ? (" 日志已写入 " + savedCount + " 个存储位置（U 盘 / MTP 手机的 CarPlayLab 文件夹）。") : exportState===3 ? " 保存失败：存储位置不可写。" : (stickReady ? " 可点下方“保存日志到手机”按钮随时导出。" : " 手机需切到「文件传输(MTP)」或插 U 盘才能落盘；也可打开「实时日志」直接看。")
 property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：请先断开 CarPlay / 停止无线测试后再点（会占用 USB 口，不需要 U 盘）。" :
         aoaState===1 ? ((aoaCarLife ? "CarLife 测试中" : "AOA 探测中") + (aoaStage===4 ? (aoaCarLife ? "（CarLife 4.1 握手/接收数据中，最长 2 分钟）…" : "（读取手机发来的数据，30 秒）…") : aoaStage===3 ? "（手机已切换，准备读取）…" : aoaStage===1 || aoaStage===2 ? "（正在把手机切换为配件模式）…" : "（等待安卓手机）…") + " 日志会保存在车机内。") :
         aoaState===2 ? ((aoaCarLife ? "CarLife 测试结束（已收到手机数据，结果见 aoa 日志）。" : "AOA 探测完成：手机已进入配件模式。") + aoaSaveText) :
@@ -172,7 +172,8 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
     signal wantsFullScreen()
     signal probe(int what)
     property bool over: running>1
-    property string guide: running===4 ? "接收器没有启动。" :
+    property string receiverBusyText: "另一个 CarPlay 接收器正在运行。请先关闭它的连接及随车启动，再重新连接。"
+    property string guide: running===2 && problem===6 ? receiverBusyText : running===4 ? "接收器没有启动。" :
         running===3 ? "接收器意外停止了，请将日志保存到 U 盘。" :
         running===2 ? (problem ? "接收器无法启动。" : live ? "已断开。" : joined ? "iPhone 已加入，但没有完成连接。" : phone ? "已找到 iPhone，但没有连接上。" : "车机没有看到 iPhone。")+(exported===1 ? " 日志已保存到 U 盘。" : " 可将日志保存到 U 盘。") :
         running===1 ? (saving ? "正在保存日志和分析文件，请勿拔出 U 盘。" : step<2 ? "正在准备接收器，请先不要插上 iPhone。" :
@@ -199,7 +200,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
     property string libraryButtonText: libraries===1 ? "正在复制屏幕程序…" + (root.libraryCount ? " " + root.libraryDone + " / " + root.libraryCount : "") : libraries===2 ? "已保存 "+libraryKept+" / "+libraryCount+" 个文件" : libraries===3 ? "未找到 U 盘（再点一次重试）" : libraries===4 ? "复制失败（再点一次重试）" : !stickReady ? "未检测到 U 盘" : "复制屏幕程序到 U 盘"
     property string autoNoteText: autoFailed===2 ? "它自己关掉了：最近两次随车启动时应用都没有打开。你可以再次开启。" :
         autoFailed ? "随车启动设置未能保存，请关闭应用后重开再试。" :
-        autoStart ? "已开启（实验性）：车辆启动约一分钟后自动准备接收；下次启动后请手动打开一次本应用，之后才会保持开启。如果应用没有打开，请再重启一次车辆，或插上 U 盘并在根目录放一个名为 SensusCarPlay-off 的文件。" :
+        autoStart ? "已开启（实验性）：车辆启动约一分钟后自动准备接收；下次启动后请手动打开一次本应用，之后才会保持开启。如果应用没有打开，请再重启一次车辆，或插上 U 盘并在根目录放一个名为 CarPlayLab-off 的文件。" :
         "已关闭。实验性功能：开启后，插上 iPhone 时会自动打开全屏。"
     // ------- 普通用户界面（简洁版） -------
     property bool homeError: running===3 || running===4 || (running===2 && problem!==0)
@@ -209,11 +210,11 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
         running===2 ? (problem ? "未启动" : "已断开") :
         homeError ? "异常" : "未连接"
     property string homeDot: homeError ? "#FF453A" : (running===1 && blue!==1) ? (now || session===0 ? "#30D158" : "#FFD60A") : "#FFD60A"
-    property string homeTitle: appHome ? (running===1 ? (saving ? "正在保存日志" : now ? "CarPlay 正在运行" : session>0 ? "已断开" : "正在连接 iPhone") : (running===2 || running===3 || running===4) ? "已断开" : "CarPlay+") : blue===1 ? "无线测试中" :
+    property string homeTitle: appHome ? (running===1 ? (saving ? "正在保存日志" : now ? "CarPlay 正在运行" : session>0 ? "已断开" : "正在连接 iPhone") : (running===2 || running===3 || running===4) ? "已断开" : "CarPlay Lab") : blue===1 ? "无线测试中" :
         running===1 ? (saving ? "正在保存日志" : now ? "CarPlay 已连接" : step<2 ? "正在准备" : session>0 ? "已断开" : "正在连接 iPhone") :
         running===2 ? (problem ? "无法启动" : "已断开") :
         homeError ? "连接异常" : "未连接"
-    property string homeDesc: appHome ? (running===1 ? (saving ? "请勿拔出 U 盘，完成后会自动提示。" : now ? "点下方按钮回到 CarPlay，或进入设置调整仪表显示与声音输出。" : session>0 ? "数据线已断开。重新插好并解锁 iPhone 会自动恢复；也可以点下方按钮重新连接。" : "请解锁 iPhone，并允许 CarPlay 连接。") : "点下方按钮重新连接 CarPlay，或进入设置调整仪表显示与声音输出。") : blue===1 ? (blueStep===2 ? "请在 iPhone 上关闭再打开蓝牙；若一分钟内没有反应，请在 iPhone 上删除这台车后重新配对。" :
+    property string homeDesc: running===2 && problem===6 ? receiverBusyText : appHome ? (running===1 ? (saving ? "请勿拔出 U 盘，完成后会自动提示。" : now ? "点下方按钮回到 CarPlay，或进入设置调整仪表显示与声音输出。" : session>0 ? "数据线已断开。重新插好并解锁 iPhone 会自动恢复；也可以点下方按钮重新连接。" : "请解锁 iPhone，并允许 CarPlay 连接。") : "点下方按钮重新连接 CarPlay，或进入设置调整仪表显示与声音输出。") : blue===1 ? (blueStep===2 ? "请在 iPhone 上关闭再打开蓝牙；若一分钟内没有反应，请在 iPhone 上删除这台车后重新配对。" :
             blueStep<2 ? "请稍候，正在启动无线测试。" : blueStep<7 ? "iPhone 正在与车机通信，请稍候。" :
             blueStep===7 ? "请打开车机的 Wi-Fi 热点设置并开启热点。" :
             far>=4 ? "iPhone 已同意连接，请解锁并稍候。" : far>=2 ? "已在热点上找到 iPhone，正在请求连接。" : "请确认 iPhone 已连接到车机热点，然后等待。") :
@@ -255,7 +256,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
             objectName: "headerText"
             x: 88; anchors.verticalCenter: parent.verticalCenter
             width: parent.width-100-((!full && nativeHost) ? 112 : 0); elide: Text.ElideRight
-            font.pixelSize: 32; color: "white"; text: root.deviceName.length ? root.deviceName : "CarPlay+"
+            font.pixelSize: 32; color: "white"; text: root.deviceName.length ? root.deviceName : "CarPlay Lab"
         }
         Text {
             objectName: "headerHint"
@@ -314,7 +315,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                 id: brand
                 visible: !root.showSettings
                 x: 36; y: 26; font.pixelSize: 25; font.bold: true; color: root.cText
-                text: "CarPlay+"
+                text: "CarPlay Lab"
             }
             // 主页 / 设置：同一层级的标签页，不进入二级菜单
             Rectangle {
@@ -1124,7 +1125,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                         id: logStore
                         x: 0; y: 44; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 13; lineHeight: 1.3
                         color: stickCount ? root.cText : root.cAmber
-                        text: stickCount ? ("存储：检测到 " + root.stickCount + " 个位置（U 盘 / MTP 手机），保存时全部写入各自的 SensusCarPlay 文件夹。") : "存储：未检测到手机 MTP / U盘。手机请切到「文件传输(MTP)」模式。"
+                        text: stickCount ? ("存储：检测到 " + root.stickCount + " 个位置（U 盘 / MTP 手机），保存时全部写入各自的 CarPlayLab 文件夹。") : "存储：未检测到手机 MTP / U盘。手机请切到「文件传输(MTP)」模式。"
                     }
                     Rectangle {
                         x: 0; y: 80; width: parent.width; height: parent.height - 226; radius: 14; color: root.cLogBg; border.color: root.cBorder; border.width: 1
@@ -1147,7 +1148,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                         id: logExportNote
                         x: 0; anchors.bottom: engLogSave.top; anchors.bottomMargin: 8; width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; lineHeight: 1.3
                         color: (root.exportState===3 || root.exportState===2) ? root.cAmber : root.cText
-                        text: root.exportState===1 ? ("已写入 " + root.savedCount + " 个存储位置。手机「文件管理」进 SensusCarPlay 文件夹看最新 .txt。") :
+                        text: root.exportState===1 ? ("已写入 " + root.savedCount + " 个存储位置。手机「文件管理」进 CarPlayLab 文件夹看最新 .txt。") :
                               root.exportState===2 ? "未找到可写存储：手机 USB 用途切到「文件传输/MTP」或插 U 盘后，再点下方保存。" :
                               root.exportState===3 ? "存储位置写入失败：请换 U 盘或重插手机后再试。" :
                               "探测结束会自动写入已挂载的存储；若结束时手机还在配件模式，10 秒后会自动补写一次（手机退回 MTP 即可收到）。"
@@ -1256,7 +1257,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
             Rectangle { visible: root.banner < 1; x: 152; y: 48; width: 12; height: 12; radius: 6; color: tileBad ? "#FFD60A" : "#30D158" }
             Text {
                 visible: root.banner < 1
-                x: 172; y: 24; font.pixelSize: 34; font.bold: true; color: root.cText; text: root.deviceName.length ? root.deviceName : "CarPlay+"
+                x: 172; y: 24; font.pixelSize: 34; font.bold: true; color: root.cText; text: root.deviceName.length ? root.deviceName : "CarPlay Lab"
             }
             Text {
                 x: 154; y: root.banner > 0 ? 28 : 88; font.pixelSize: 24; color: tileBad ? root.cRed : root.cAccent; text: tileStatus

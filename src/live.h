@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 // The report goes to a USB stick while it is written, from the first line on: an app that does not even open cannot be
 // asked for it. The file in the radio stays the first one. This thread only reads it and carries over what is new, so
 // a stick that is slow, full or pulled out holds up nothing but this thread.
@@ -14,8 +15,9 @@ static HANDLE thread;
 static bool write(const wchar_t *to) {
     HANDLE h=CreateFileW(to,GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);
     if(h==INVALID_HANDLE_VALUE) return false;
+    constexpr DWORD bytes=sizeof(APP_PREFIX_W)-sizeof(wchar_t);
     DWORD put=0;
-    const bool ok=WriteFile(h,L"SensusCarPlay",26,&put,0) && put==26 && FlushFileBuffers(h);
+    const bool ok=WriteFile(h,APP_PREFIX_W,bytes,&put,0) && put==bytes && FlushFileBuffers(h);
     CloseHandle(h); DeleteFileW(to);
     return ok;
 }
@@ -31,7 +33,7 @@ static bool find() {
         if(!number || n>31) continue;
         seen|=1u<<n;
         if(good || refused>>n&1) continue;
-        wsprintfW(folder,L"\\UH%u\\SensusCarPlay",n);
+        wsprintfW(folder,L"\\UH%u\\" APP_PREFIX_W,n);
         CreateDirectoryW(folder,0);
         wsprintfW(to,L"%s\\%s.tmp",folder,item[0].name);  // each program has its own
         good=write(to);

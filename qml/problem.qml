@@ -20,7 +20,7 @@ Item {
             anchors.centerIn: parent; width: parent.width-72
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             font.pixelSize: 28; color: "white"
-            text: "SensusCarPlay 无法加载界面。\n请通过 Homebrew 安装其他版本。"+(full ? "\n\n如已插入 U 盘，运行报告会保存到 U 盘。" : "")
+            text: "CarPlay Lab 无法加载界面。\n请通过 Homebrew 安装其他版本。"+(full ? "\n\n如已插入 U 盘，运行报告会保存到 U 盘。" : "")
         }
         MouseArea { anchors.fill: parent; enabled: !full; onClicked: root.wantsFullScreen() }
     }

@@ -20,7 +20,7 @@ static bool refuse,silent,lost; static int first0;
 #include <fstream>
 #include <iterator>
 using Bytes=std::vector<unsigned char>;
-static std::recursive_mutex m; static std::string said,dir; static thread_local DWORD last; static std::map<std::wstring,Bytes> disk; static const std::wstring Data=L"\\HDD3\\Qt\\0x000000EA\\data\\";
+static std::recursive_mutex m; static std::string said,dir; static thread_local DWORD last; static std::map<std::wstring,Bytes> disk; static const std::wstring Data=L"\\HDD3\\Qt\\0x000000EB\\data\\";
 static const auto zero=std::chrono::steady_clock::now(); enum { Fast=10 };
 DWORD GetTickCount() { return 1000+(DWORD)(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-zero).count()*Fast/1000); }
 void Sleep(DWORD ms) { std::this_thread::sleep_for(std::chrono::microseconds(ms*1000/Fast)); }
@@ -31,20 +31,36 @@ void GetLocalTime(void *t) { auto *w=(unsigned short*)t; w[0]=2026; w[1]=1; w[3]
 void ihu_log(const wchar_t *f,...) { va_list v; va_start(v,f); auto s=format(f,v); va_end(v); std::lock_guard<std::recursive_mutex> l(m); for(wchar_t c:s) said+=(char)c; said+='\n'; }
 void ihu_log_to_file(const wchar_t *p) { disk[p]={'x'}; } void ihu_log_end() {} static wchar_t word_[]=L"by-app"; wchar_t *ihu_cmdline=word_; BOOL TerminateProcess(HANDLE,DWORD) { abort(); }
 static int q_made,q_looped;
-static void *q_make(void *p,int &c,char **v,int f) { assert(p && f==0x050100 && c>=3 && !strcmp(v[1],"0x00000005") && !strcmp(v[2],"0x000000ea")); ++q_made; return p; }
+static void *q_make(void *p,int &c,char **v,int f) { assert(p && f==0x050100 && c>=3 && !strcmp(v[1],"0x00000005") && !strcmp(v[2],"0x000000eb")); ++q_made; return p; }
 static int q_loop() { assert(q_made==1 && service::state==1); ++q_looped; Sleep(500); return 0; }   // the radio ends its service
 struct File { std::wstring name; size_t at; bool chip; }; static std::map<HANDLE,File> open_; static size_t handles=100; static unsigned char reg; static Bytes certificate,challenge,signature; static int signs,busy; static DWORD signing; static bool atWork;
+static std::map<HANDLE,std::wstring> mutexHandles;
+static std::map<std::wstring,unsigned> mutexRefs;
 static Bytes slurp(const std::string &p) { std::ifstream f(p,std::ios::binary); return Bytes(std::istreambuf_iterator<char>(f),{}); }
 HANDLE CreateFileW(const wchar_t *n,DWORD,DWORD,void*,DWORD how,DWORD,HANDLE) { std::lock_guard<std::recursive_mutex> l(m); std::wstring s=n; const bool c=s==L"IPD1:"; if(!s.compare(0,5,L"\\UH0\\")) return INVALID_HANDLE_VALUE; if(!c) { if(how==CREATE_ALWAYS) disk[s].clear(); else if(!disk.count(s)) return INVALID_HANDLE_VALUE; } HANDLE h=(HANDLE)++handles; open_[h]={s,0,c}; return h; }
-BOOL CloseHandle(HANDLE h) { std::lock_guard<std::recursive_mutex> l(m); open_.erase(h); return 1; }
+BOOL CloseHandle(HANDLE h) {
+    std::lock_guard<std::recursive_mutex> l(m);
+    auto found=mutexHandles.find(h);
+    if(found!=mutexHandles.end()) {
+        auto &count=mutexRefs[found->second];
+        if(!--count) mutexRefs.erase(found->second);
+        mutexHandles.erase(found);
+    }
+    open_.erase(h); return 1;
+}
 static BOOL ctl(HANDLE h,DWORD code,void *in,DWORD n,void*,DWORD,DWORD*,void*) { assert(open_[h].chip && code==0x42808 && n==1); reg=*(unsigned char*)in; busy=1; return 1; }
 BOOL ReadFile(HANDLE h,void *to,DWORD n,DWORD *got,void*) { std::lock_guard<std::recursive_mutex> l(m); auto &f=open_[h]; if(f.chip) { if(atWork) { assert(GetTickCount()-signing>=290); atWork=false; } if(busy-->0) return 0; Bytes v; if(reg<4) v={3}; else if(reg==0x10) v={(unsigned char)(signature.empty()?0x80:0x10)}; else if(reg==0x11) v={0,128}; else if(reg==0x12) v=signature; else if(reg==0x30) v={(unsigned char)(certificate.size()>>8),(unsigned char)certificate.size()}; else if(reg==0x31) v=certificate; assert(n==v.size()); memcpy(to,v.data(),n); *got=n; return 1; } auto &d=disk[f.name]; size_t k=std::min<size_t>(n,d.size()-f.at); memcpy(to,d.data()+f.at,k); f.at+=k; *got=(DWORD)k; return 1; }
 BOOL WriteFile(HANDLE h,const void *p,DWORD n,DWORD *done,void*) { std::lock_guard<std::recursive_mutex> l(m); auto &f=open_[h]; auto b=(const unsigned char*)p; if(!f.chip) { auto &d=disk[f.name]; d.insert(d.end(),b,b+n); } else if(reg==0x20) { assert(n==22 && !b[0] && b[1]==20); } else { assert(reg==0x10 && *b==1); atWork=true; signing=GetTickCount(); if(!signs++) return 1; signature=Bytes(128,7); } *done=n; return 1; }
 DWORD GetFileSize(HANDLE h,DWORD*) { return (DWORD)disk[open_[h].name].size(); } BOOL FlushFileBuffers(HANDLE) { return 1; } DWORD SetFilePointer(HANDLE h,LONG d,LONG*,DWORD) { std::lock_guard<std::recursive_mutex> l(m); return (DWORD)(open_[h].at=(size_t)d); } BOOL DeleteFileW(const wchar_t *n) { disk.erase(n); return 1; } BOOL MoveFileW(const wchar_t *a,const wchar_t *b) { if(!disk.count(a) || disk.count(b)) return 0; disk[b]=disk[a]; disk.erase(a); return 1; } BOOL CreateDirectoryW(const wchar_t*,void*) { return 1; }
 static std::vector<std::wstring> listed_;
 HANDLE FindFirstFileW(const wchar_t *p,WIN32_FIND_DATAW *e) { if(std::wstring(p)==Data+L"*") { listed_.clear(); for(auto &f:disk) if(!f.first.compare(0,Data.size(),Data)) listed_.push_back(f.first.substr(Data.size())); if(listed_.empty()) return INVALID_HANDLE_VALUE; e->dwFileAttributes=0; wcscpy(e->cFileName,listed_.back().c_str()); return (HANDLE)6; } e->dwFileAttributes=16; wcscpy(e->cFileName,L"UH0"); return (HANDLE)5; } BOOL FindNextFileW(HANDLE h,WIN32_FIND_DATAW *e) { if(h==(HANDLE)6) { listed_.pop_back(); if(listed_.empty()) return 0; wcscpy(e->cFileName,listed_.back().c_str()); return 1; } if(!wcscmp(e->cFileName,L"UH1")) return 0; wcscpy(e->cFileName,L"UH1"); return 1; } BOOL FindClose(HANDLE) { return 1; }
-static std::vector<std::thread> workers; HANDLE CreateThread(void*,DWORD,DWORD(*f)(void*),void *a,DWORD,DWORD*) { workers.emplace_back(f,a); return (HANDLE)workers.size(); } DWORD WaitForSingleObject(HANDLE h,DWORD) { workers[(size_t)h-1].join(); return 0; } HANDLE CreateMutexW(void*,BOOL,const wchar_t*) { return (HANDLE)7; }
-DWORD GetModuleFileNameW(HANDLE,wchar_t *o,DWORD) { wcscpy(o,L"\\HDD3\\Qt\\0x000000EA\\app\\SensusCarPlayReceiver.exe"); return (DWORD)wcslen(o); }
+static std::vector<std::thread> workers; HANDLE CreateThread(void*,DWORD,DWORD(*f)(void*),void *a,DWORD,DWORD*) { workers.emplace_back(f,a); return (HANDLE)workers.size(); } DWORD WaitForSingleObject(HANDLE h,DWORD) { workers[(size_t)h-1].join(); return 0; }
+HANDLE CreateMutexW(void*,BOOL,const wchar_t *name) {
+    std::lock_guard<std::recursive_mutex> l(m);
+    auto &count=mutexRefs[name]; last=count++ ? 183 : 0;
+    HANDLE h=(HANDLE)++handles; mutexHandles[h]=name; return h;
+}
+DWORD GetModuleFileNameW(HANDLE,wchar_t *o,DWORD) { wcscpy(o,L"\\HDD3\\Qt\\0x000000EB\\app\\CarPlayLabReceiver.exe"); return (DWORD)wcslen(o); }
 // ---- the radio's sockets on those of this computer
 static bool air;    // without a cable: everything over IPv4
 static void there(const void *a,sockaddr_in6 &o) { const bool v4=((const unsigned char*)a)[0]==2; assert(v4 || !air); memcpy(&o,a,v4?16:28); if(v4) { assert(((const unsigned char*)a)[0]==2 && !((const unsigned char*)a)[1]); auto &f=(sockaddr_in&)o; LENGTH(f.sin_len=16;) f.sin_family=AF_INET; return; } assert(((const unsigned char*)a)[0]==23 && !((const unsigned char*)a)[1]); LENGTH(o.sin6_len=28;) o.sin6_family=AF_INET6; } static void back(const sockaddr_in6 &i,void *a) { memcpy(a,&i,air?16:28); ((unsigned char*)a)[0]=air?2:23; ((unsigned char*)a)[1]=0; }
@@ -68,7 +84,7 @@ static int w_select(int,void *r,void *w,void*,const void *t) { auto tv=(const in
 static int phoneDoor,phonePort; static std::string asked; static unsigned char keys[33]={1,9}; static size_t proof; static int refusals=2;
 static void phoneThread() { for(;;) { int c=accept(phoneDoor,0,0); char b[600]; ssize_t n=recv(c,b,600,0); assert(n>0); if(asked.empty()) asked.assign(b,(size_t)n); { std::string q(b,(size_t)n); size_t at=q.find("Device-ID: ")+11; numbers.push_back(q.substr(at,q.find("\r",at)-at)); } if(silent) { const char *ok="HTTP/1.1 200 OK\r\n\r\n"; send(c,ok,strlen(ok),0); close(c); continue; } if(refusals-->0) { close(c); continue; } const char *ok="HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"; send(c,ok,strlen(ok),0); close(c); break; }
     int s=socket(AF_INET6,SOCK_STREAM,0); sockaddr_in6 a={}; a.sin6_family=AF_INET6; a.sin6_port=htons(finder::door); a.sin6_addr=in6addr_loopback; assert(!connect(s,(sockaddr*)&a,28)); std::string r="POST /auth-setup RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 33\r\n\r\n"; r.append((char*)keys,33); send(s,r.data(),r.size(),0); char b[4000]; ssize_t n; usleep(300000); n=recv(s,b,4000,0); proof=(size_t)n; close(s); }
-static int d_an(void **r,DWORD,DWORD card,const char *n,const char *t,const char*,const char*,unsigned short port,unsigned short k,const void *txt,void*,void*) { ++announces; shownFor=card; assert((lost && announces==2 ? card==0 : lost && announces==3 ? card==10000007 : !card) && !strcmp(n,"CarPlay+") && !strcmp(t,"_airplay._tcp") && ntohs(port)==finder::door); auto p=(const unsigned char*)txt; std::vector<std::string> f; for(unsigned i=0;i<k;i+=1u+p[i]) f.push_back(std::string((const char*)p+i+1,p[i])); assert(f.size()==8 && f[0].size()==26 && f[1]=="features=0x44540380,0x61" && f[6].size()==39 && f[7].size()==67); numbers.push_back("announce "+f[0]); announced=false; *r=(void*)1; ++refs; return 0; }
+static int d_an(void **r,DWORD,DWORD card,const char *n,const char *t,const char*,const char*,unsigned short port,unsigned short k,const void *txt,void*,void*) { ++announces; shownFor=card; assert((lost && announces==2 ? card==0 : lost && announces==3 ? card==10000007 : !card) && !strcmp(n,"CarPlay Lab") && !strcmp(t,"_airplay._tcp") && ntohs(port)==finder::door); auto p=(const unsigned char*)txt; std::vector<std::string> f; for(unsigned i=0;i<k;i+=1u+p[i]) f.push_back(std::string((const char*)p+i+1,p[i])); assert(f.size()==8 && f[0].size()==26 && f[1]=="features=0x44540380,0x61" && f[6].size()==39 && f[7].size()==67); numbers.push_back("announce "+f[0]); announced=false; *r=(void*)1; ++refs; return 0; }
 static int d_br(void **r,DWORD,DWORD,const char *t,const char*,void*,void*) { if(!strcmp(t,"_airplay._tcp")) { *r=(void*)5; ++refs; return 0; } assert(!strcmp(t,"_carplay-ctrl._tcp")); *r=(void*)2; ++refs; return 0; }
 static int d_re(void **r,DWORD,DWORD card,const char *n,const char *,const char*,void*,void*) { if(!strcmp(n,"Car1") || !strcmp(n,session::Name)) { which=strcmp(n,session::Name)!=0; recorded=false; *r=(void*)6; ++refs; return 0; } assert(card==10000007 && !strcmp(n,"Private Phone")); *r=(void*)3; ++refs; return 0; }
 static int d_ad(void **r,DWORD,DWORD card,DWORD p,const char *h,void*,void*) { ++addresses; const DWORD ways[]={3,0,2}; assert(p==ways[(addresses-1)%3]); if(lost) addressed=addresses<2; assert(card==10000007 && !strcmp(h,"private.local.")); *r=(void*)4; ++refs; return 0; }
@@ -96,6 +112,34 @@ static HANDLE t_memory(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*) { SetLastE
 void *GetProcAddressW(HANDLE,const wchar_t *n) { static const std::map<std::wstring,void*> f={{L"??0QCoreApplication@@QAA@AAHPAPADH@Z",(void*)q_make},{L"?exec@QCoreApplication@@SAHXZ",(void*)q_loop},{L"SetFilePointer",(void*)SetFilePointer},{L"CreateFileMappingW",(void*)t_memory},{L"MapViewOfFile",(void*)t_view},{L"MoveFileW",(void*)MoveFileW},{L"DeviceIoControl",(void*)ctl},{L"CreateToolhelp32Snapshot",(void*)t_snap},{L"CloseToolhelp32Snapshot",(void*)t_close},{L"Process32First",(void*)t_proc},{L"Process32Next",(void*)t_proc},{L"Module32First",(void*)t_mod},{L"Module32Next",(void*)t_mod},{L"ReadProcessMemory",(void*)t_read},{L"OpenProcess",(void*)t_open},{L"CeSetThreadPriority",(void*)t_close},{L"AddVectoredExceptionHandler",(void*)t_close},{L"WriteProcessMemory",(void*)t_read},{L"IsBadReadPtr",(void*)t_close},{L"FreeLibrary",(void*)t_close},{L"LoadLibraryExW",(void*)t_load},{L"CeGenRandom",(void*)rnd},{L"WSAStartup",(void*)w_start},{L"socket",(void*)w_open},{L"bind",(void*)w_bind},{L"listen",(void*)w_listen},{L"accept",(void*)w_accept},{L"connect",(void*)w_connect},{L"recv",(void*)w_recv},{L"send",(void*)w_send},{L"recvfrom",(void*)w_from},{L"sendto",(void*)w_to},{L"closesocket",(void*)w_close},{L"select",(void*)w_select},{L"ioctlsocket",(void*)w_control},{L"setsockopt",(void*)w_option},{L"WSAGetLastError",(void*)w_error},{L"getsockopt",(void*)w_state},{L"DNSServiceRegister",(void*)d_an},{L"DNSServiceBrowse",(void*)d_br},{L"DNSServiceResolve",(void*)d_re},{L"DNSServiceGetAddrInfo",(void*)d_ad},{L"DNSServiceRefSockFD",(void*)d_so},{L"DNSServiceProcessResult",(void*)d_pr},{L"DNSServiceRefDeallocate",(void*)d_cl},{L"IcmpCreateFile",(void*)e_open},{L"IcmpSendEcho",(void*)e_echo},{L"IcmpCloseHandle",(void*)e_close},{L"GetAdaptersInfo",(void*)e_none},{L"GetTcpTable",(void*)e_none},{L"FwpmEngineOpen0",(void*)f_open},{L"FwpmEngineClose0",(void*)f_close},{L"FwpmSubLayerAdd0",(void*)f_layer},{L"FwpmFilterAdd0",(void*)f_add}}; auto i=f.find(n); if(i==f.end()) { std::wstring w=n; assert(w.rfind(L"NGFX",0)==0 || w[0]==L'?' || w.rfind(L"egl",0)==0 || w.rfind(L"OMX",0)==0 || w.rfind(L"gl",0)==0); return 0; } return i->second; }
 static int w_state(unsigned s,int a,int b,void *v,int *n) { assert(a==0xffff && b==0x1007); socklen_t k=4; int r=getsockopt((int)s,SOL_SOCKET,SO_ERROR,v,&k); *n=4; return r; }
 int main(int c,char **v) {
+    if(c>1 && !strcmp(v[1],"identity")) {
+        // The new receiver uses a private lock and respects the original's
+        // active-hardware lock in both start orders.
+        const HANDLE original=CreateMutexW(0,FALSE,L"SensusCarPlayReceiverRun");
+        assert(original && !GetLastError());
+        assert(work(false)==1 && shared::area && shared::area->status.problem==check::OtherReceiver && shared::area->status.step==check::StepDone);
+        assert(disk.empty() && !wallOpen && mutexRefs.size()==1 && !mutexRefs.count(appid::ReceiverMutex));
+        CloseHandle(original);
+        {
+            runlock::Guard fork;
+            assert(fork.open(appid::ReceiverMutex,appid::ReceiverGuard)==runlock::Ready);
+            assert(mutexRefs.size()==2 && mutexRefs.count(L"CarPlayLabReceiverRun"));
+            HANDLE old=CreateMutexW(0,FALSE,L"SensusCarPlayReceiverRun");
+            assert(old && GetLastError()==183); CloseHandle(old);
+            runlock::Guard duplicate;
+            assert(duplicate.open(appid::ReceiverMutex,appid::ReceiverGuard)==runlock::LocalBusy);
+        }
+        assert(mutexRefs.empty() && mutexHandles.empty());
+        {
+            HANDLE old=CreateMutexW(0,FALSE,L"SensusCarPlayBluetoothRun");
+            runlock::Guard blue;
+            assert(blue.open(appid::BluetoothMutex,appid::BluetoothGuard)==runlock::OtherBusy);
+            CloseHandle(old);
+        }
+        assert(mutexRefs.empty() && mutexHandles.empty());
+        delete shared::area; shared::area=0;
+        puts("OK"); return 0;
+    }
     if(c>1 && !strcmp(v[1],"send-timeout")) {
         assert(sock::start());
         int pair[2]; assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
@@ -114,7 +158,7 @@ int main(int c,char **v) {
     }
     if(c>1 && !strcmp(v[1],"service")) {
         // Started by the radio: when the radio ends the Qt service, the whole receiver goes with it, not only the Qt loop.
-        static wchar_t radio[]=L"0x00000005 0x000000ea";
+        static wchar_t radio[]=L"0x00000005 0x000000eb";
         ihu_cmdline=radio; q_made=q_looped=0; service::state=0;
         const DWORD at=GetTickCount();
         assert(!ihu_main());
@@ -129,7 +173,7 @@ int main(int c,char **v) {
       assert(beats && disk[L"\\UH1\\S\\MapDraw.dll"]==big && !disk.count(L"\\UH1\\S\\Text.dll") && disk[L"\\UH1\\S\\GraphicsLib.dll"].size()==5000 && disk[L"\\UH1\\S\\Navi.exe"].size()==6000); auto &d=disk[L"\\UH1\\S\\Navi-pamiec.bin"]; assert(d.size()==16384 && d[12288]==7 && !memcmp(&d[4116],w,16));
       assert(said.find("libIMGegl.dll cannot be loaded")!=said.npos && disk[L"\\UH1\\S\\GraphicsLib-pamiec.bin"]==d && disk[L"\\UH1\\S\\navi_main-dane.bin"]==d && said.find("wsegl-pamiec.bin: nothing at 0")!=said.npos && said.find("640 x 480 at 11014: 1ceec000 1cdc0000")!=said.npos && said.find("unread pages 1")!=said.npos);
       // The button: Telematics.exe and what it has loaded, read out of it; the first page cannot be read, as in the car. A second time only what is not whole.
-      const std::wstring L1=L"\\UH1\\SensusCarPlay\\",O1=L"\\X\\data\\",E=L"-pamiec.bin"; Bytes w4=image; for(int i=0;i<4096;i++) w4[i]=w4[8192+i]=0; headless=true;
+      const std::wstring L1=L"\\UH1\\CarPlayLab\\",O1=L"\\X\\data\\",E=L"-pamiec.bin"; Bytes w4=image; for(int i=0;i<4096;i++) w4[i]=w4[8192+i]=0; headless=true;
       auto go=[&]{ libraries::state=0; libraries::start(L"\\X\\"); assert(libraries::state==1); for(int i=0;i<3000 && libraries::state==1;i++) { usleep(1000); libraries::look(); } };
       go(); assert(libraries::state==2 && libraries::count==4 && libraries::kept==3 && libraries::done==4 && disk[L1+L"Telematics.exe"+E]==w4 && disk[L1+L"navi_main.dll"+E]==w4 && disk[L1+L"hmiparts.dll"+E]==w4 && !disk.count(L1+L"MapDraw.dll"+E) && !disk.count(L1+L"coredll.dll"+E) && !disk.count(O1+L"navi_main.dll"+E));
       disk[L1+L"navi_main.dll"+E].resize(8192); disk[L1+L"hmiparts.dll"+E][12288]=9; go();
@@ -153,7 +197,7 @@ int main(int c,char **v) {
             int s=socket(AF_INET,SOCK_STREAM,0); sockaddr_in i={}; i.sin_family=AF_INET; i.sin_port=htons(a.port); i.sin_addr.s_addr=htonl(INADDR_LOOPBACK); assert(!connect(s,(sockaddr*)&i,16)); std::string r="POST /auth-setup RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 33\r\n\r\n"; r.append((char*)keys,33); send(s,r.data(),r.size(),0); char b[4000]; usleep(300000); proof=(size_t)recv(s,b,4000,0); close(s); Sleep(1000); shared::area->stop=1; });
         assert(!ihu_main()); p.join(); puts(said.c_str()); const check::Status s=shared::area->status;
         std::vector<std::string> want; auto let=[&](const char *w,int first,int n) { for(int i=0;i<n;i++) want.push_back(w+std::to_string(first+i)); };
-        let("let in4 6 own ",first0,4); let("let in4 17 own ",first0+4,8); let("let out4 17 own ",first0+4,8); let("let out4 6 own ",52280,16); want.insert(want.end(),{"let in4 17 own 52296","let out4 17 own 52296","let out4 1 own 8"}); want.insert(want.end(),{"stop in6 6 own 7000","stop in4 6 own 7000"}); assert(rules==want);
+        let("let in4 6 own ",first0,4); let("let in4 17 own ",first0+4,8); let("let out4 17 own ",first0+4,8); let("let out4 6 own ",52580,16); want.insert(want.end(),{"let in4 17 own 52596","let out4 17 own 52596","let out4 1 own 8"}); want.insert(want.end(),{"stop in6 6 own 7000","stop in4 6 own 7000"}); assert(rules==want);
         assert(s.step==check::StepDone && !s.problem && s.wall==1 && s.joined==1 && s.asked==200 && s.chip==1 && proof>1068 && !refs && !wallOpen && asks>20 && said.find("the phone is .1, port")!=said.npos); puts("OK"); return 0;
     }
     signal(SIGPIPE,SIG_IGN); certificate=Bytes(908,0x30); phoneDoor=socket(AF_INET6,SOCK_STREAM,0); sockaddr_in6 a={}; a.sin6_family=AF_INET6; a.sin6_addr=in6addr_loopback; assert(!bind(phoneDoor,(sockaddr*)&a,28) && !listen(phoneDoor,3)); socklen_t k=28; getsockname(phoneDoor,(sockaddr*)&a,&k); phonePort=ntohs(a.sin6_port);
@@ -165,14 +209,14 @@ int main(int c,char **v) {
     assert(disk[Data+L"odbiornik-1.txt"].size()==5 && disk[Data+L"odbiornik-2.txt"].size()==6 && !disk.count(L"\\none") && disk.count(Data+L"odbiornik-3.txt")==0);
     if(silent) { const std::string other=std::to_string(0xaabb0c0d0e0full); size_t a=0; while(a<numbers.size() && numbers[a]!=other) a++; size_t b=a; while(b<numbers.size() && numbers[b]!="announce deviceid=AA:BB:0C:0D:0E:0F") b++; assert(a>4 && b>a+1 && b+3<numbers.size() && numbers.back()==other && !s.joined && s.asked==200 && !refs && open_.empty()); pairing::Me kept; memcpy(&kept,disk[Data+L"identity.bin"].data(),sizeof kept); assert(memcmp(kept.mac,finder::factory,6)); puts("OK"); fflush(stdout); _Exit(0); }
     const std::string far=std::to_string(phonePort); std::vector<std::string> want; auto let=[&](const char *w,int first,int n) { for(int i=0;i<n;i++) want.push_back(w+std::to_string(first+i)); };
-    if(!refuse) { let("let in6 6 own ",first0,4); let("let in6 17 own ",first0+4,8); let("let out6 17 own ",first0+4,8); let("let out6 6 own ",52280,16); want.insert(want.end(),{"stop in6 6 own 7000","stop in4 6 own 7000","stop out6 6 far "+far}); if(lost) { let("let out4 6 own ",52280,16); want.push_back("stop out4 6 far "+far); } }
+    if(!refuse) { let("let in6 6 own ",first0,4); let("let in6 17 own ",first0+4,8); let("let out6 17 own ",first0+4,8); let("let out6 6 own ",52580,16); want.insert(want.end(),{"stop in6 6 own 7000","stop in4 6 own 7000","stop out6 6 far "+far}); if(lost) { let("let out4 6 own ",52580,16); want.push_back("stop out4 6 far "+far); } }
     // Our receiver is not seen on the phone's card: announced again, once for that card. No answer about the address, then an IPv4 one only.
     if(lost) assert(announces>=3 && addresses==2 && said.find("announced again (2), there only")!=said.npos && said.find("no address yet, asked again (1), our receiver on this card: 0")!=said.npos && said.find("the phone tells an IPv4 address only")!=said.npos && said.find("connect: 200, over IPv4")!=said.npos && said.find("127.0")==said.npos);
     else if(!refuse) assert(announces==1 && addresses==1 && said.find("announced again")==said.npos);
     assert(rules==want);
     assert(s.step==check::StepDone && !s.problem && s.wall==(refuse?5u:1u) && s.shown==1 && s.phone && s.asked==200 && s.joined==1 && s.chip==1 && s.ms>=39000 && s.display==2 && s.exported==1 && !refs && !wallOpen && open_.empty());
     assert(proof>1068 && signs==2 && asked.find("GET /ctrl-int/1/connect HTTP/1.1\r\nHost: private.local.\r\n")==0 && asked.find("AirPlay-Receiver-Device-ID: ")!=asked.npos);
-    assert(disk[Data+L"identity.bin"].size()==sizeof(pairing::Me) && disk.count(L"\\UH1\\SensusCarPlay\\odbiornik.txt") && said.find("rivate")==said.npos && said.find("sums 1")!=said.npos); disk[Data+L"mapa.h264"]=Bytes(9,1); const size_t others=disk.size(); size_t mine=0; for(auto &f:disk) mine+=!f.first.compare(0,Data.size(),Data); disk[Data+L"tile-video"]=Bytes(1,1);
+    assert(disk[Data+L"identity.bin"].size()==sizeof(pairing::Me) && disk.count(L"\\UH1\\CarPlayLab\\odbiornik.txt") && said.find("rivate")==said.npos && said.find("sums 1")!=said.npos); disk[Data+L"mapa.h264"]=Bytes(9,1); const size_t others=disk.size(); size_t mine=0; for(auto &f:disk) mine+=!f.first.compare(0,Data.size(),Data); disk[Data+L"tile-video"]=Bytes(1,1);
     disk[Data+L"theme"]=Bytes(2,1);
-    assert(mine>=3 && !wipe::run(base) && disk.size()==others-mine+2 && disk.count(Data+L"tile-video") && disk.count(Data+L"theme") && disk.count(L"\\UH1\\SensusCarPlay\\odbiornik.txt")); puts("OK"); fflush(stdout); _Exit(0);
+    assert(mine>=3 && !wipe::run(base) && disk.size()==others-mine+2 && disk.count(Data+L"tile-video") && disk.count(Data+L"theme") && disk.count(L"\\UH1\\CarPlayLab\\odbiornik.txt")); puts("OK"); fflush(stdout); _Exit(0);
 }

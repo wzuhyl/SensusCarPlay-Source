@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 // "Start with the car". The file data\autostart says that it is wanted. The radio starts a program of an app by itself, about a
 // minute after it was switched on, or before it opens the app, if the app's manifest names it as its service. Ours names the
 // receiver, in a line that is a comment as shipped: the switch in the settings brings it to life, by changing its first letter in
@@ -9,7 +10,7 @@
 //     while the service runs (autostart-ok). So a service that keeps the app from opening does it for one start at most.
 //   - After two starts that ended badly, or in which the window was not seen, the switch goes off (autostart-try counts them).
 //   - Once it has worked, the line stays; if the window later does not come although it was asked for, it sleeps again.
-//   - A file SensusCarPlay-off on a USB stick turns it off, without the app.
+//   - A file CarPlayLab-off on a USB stick turns it off, without the app.
 namespace boot {
 enum : unsigned { Most=2, Good=30000, Fresh=1500, Gap=2500 };       // starts; ms: after which a start counts as good; how old a sign of the window may be; how long there was none before one counts as opened
 // Two threads of the service ask: each call has a place of its own
@@ -34,7 +35,7 @@ static bool proven(const wchar_t *base) { return there(in(base,L"autostart-ok"))
 static unsigned bad(const wchar_t *base) { unsigned n=0; return there(in(base,L"autostart-try"),&n) ? n : 0; }
 // Where the line's first letter is in the manifest, which is UTF-16; ~0: there is no such line
 static unsigned find(const unsigned char *p,unsigned n) {
-    static const char line[]="erviceProcessName1 = \"SensusCarPlayReceiver.exe\"";
+    static const char line[]="erviceProcessName1 = \"" APP_RECEIVER_EXE "\"";
     for(unsigned at=2;at+sizeof line*2<=n;at+=2) {
         if((p[at]!='S' && p[at]!=';') || p[at+1] || p[at-2]!='\n') continue;
         unsigned i=0;
@@ -131,7 +132,7 @@ static bool stick() {
         bool good=(e.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) && *s;
         for(;*s;s++) good&=*s>='0' && *s<='9';
         if(!good) continue;
-        wsprintfW(path,L"\\%s\\SensusCarPlay-off*",e.cFileName);
+        wsprintfW(path,L"\\%s\\" APP_PREFIX_W L"-off*",e.cFileName);
         HANDLE g=FindFirstFileW(path,&f);
         if(g!=INVALID_HANDLE_VALUE) { no=true; FindClose(g); }
     } while(!no && FindNextFileW(h,&e));
@@ -141,7 +142,7 @@ static bool stick() {
 // Homebrew has put an update of this app where the radio takes it from. It cannot replace programs that run.
 static bool update() {
     static WIN32_FIND_DATAW e;
-    HANDLE h=FindFirstFileW(L"\\HDD3\\homebrew\\Store\\qta\\0x000000EA.zip",&e);
+    HANDLE h=FindFirstFileW(L"\\HDD3\\homebrew\\Store\\qta\\" APP_ID_W L".zip",&e);
     if(h==INVALID_HANDLE_VALUE) return false;
     FindClose(h);
     return true;

@@ -8,6 +8,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from app_config import read_app_conf
 
 NAMES = '''ARABIC BULGARIAN CHINESE_SIMPLIFIED CHINESE_TRADITIONAL CHINESE_MANDARIN CZECH DANISH DUTCH ENG_AU ENG_UK ENG_US
 ESTONIAN FINNISH FLEMISH FRENCH_CA FRENCH_EU GERMAN GREEK HUNGARIAN ITALIAN JAPANESE KOREAN LATVIAN LITHUANIAN NORWEGIAN POLISH
@@ -18,11 +19,7 @@ GERMAN ITALIAN JAPANESE KOREAN PORT_BR PORT_EU RUSSIAN SPANISH_EU SPANISH_US SWE
 
 
 def main(conf, folder):
-    c = {}
-    for ln in Path(conf).read_text(encoding='utf-8').splitlines():
-        k, eq, v = ln.split(';', 1)[0].partition('=')
-        if eq:
-            c[k.strip()] = v.strip()
+    c = read_app_conf(conf)
     pid = int(c['PackageID'], 0)
     if not 0x50 <= pid <= 0xFF:
         sys.exit(f'PackageID {pid:#x} is outside 0x50-0xFF')
@@ -33,6 +30,8 @@ def main(conf, folder):
     for f in files.values():
         if not (Path(folder) / f).is_file():
             sys.exit(f'{f} is not in {folder}')
+    if 'BluetoothProcess' in c and not (Path(folder) / c['BluetoothProcess']).is_file():
+        sys.exit(f'{c["BluetoothProcess"]} is not in {folder}')
     name = c['ApplicationName']
     q = lambda k, v: f'{k} = "{v}"'
     out = ['[Common]', 'FormatVersion = 4', f'PackageID = 0x{pid:08X}', q('PartNumber', c['PartNumber']),

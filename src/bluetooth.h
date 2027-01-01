@@ -1,4 +1,5 @@
 #pragma once
+#include "appid.h"
 // CarPlay without a cable begins over Bluetooth. An iPhone looks for a service of a known number in
 // the car's Bluetooth. This adds that service, and when a phone opens it, tells who we are, gives
 // the proof of the car's chip, and then the car's hotspot (hotspot.h) and where our receiver
@@ -12,7 +13,7 @@
 #include "chip.h"
 namespace blue {
 using U=unsigned; using u8=unsigned char;
-enum : U { Ours=0x53435031, Frame=0x7db, Credits=7, Security=0x12, Uuid=0x12, Services=2, Limit=900000 };
+enum : U { Ours=appid::BluetoothChannel, Frame=0x7db, Credits=7, Security=0x12, Uuid=0x12, Services=2, Limit=900000 };
 enum : U { ReturnWait=240000, StartRetry=30000, JoinedRetry=60000, RetryLimit=20 };
 enum Kind { Asks=1, Open=2, Closed=4, Data=5 };           // of the library's events
 enum Step { Starting=1, Waiting, Opened, Answers, Known, Trusted, Wanted, Told, Started };
@@ -142,7 +143,7 @@ static void identify() {
     // The number of our receiver: the library does not tell that of the car's Bluetooth
     const u8 *mac=net.number;
     const bool all=!link.variant;
-    static const char Name[]="CarPlay+";
+    static const char Name[]=APP_NAME;
     m.start(0x1d01);
     m.word(0,Name); m.word(1,Name); m.word(2,Name); m.word(3,"0123456"); m.word(4,"1.0.0"); m.word(5,"1.0");
     m.bytes(6,sends,all ? sizeof sends : 0); m.bytes(7,receives,all ? sizeof receives : 0);

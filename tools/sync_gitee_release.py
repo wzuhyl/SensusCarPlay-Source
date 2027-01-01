@@ -27,7 +27,6 @@ from urllib.parse import quote
 
 import requests
 
-DEFAULT_GITEE_REPO = 'lusuallen/SensusCarPlay-CN'
 DEFAULT_GITEE_API = 'https://gitee.com/api/v5'
 DEFAULT_GITHUB_API = 'https://api.github.com'
 
@@ -108,7 +107,7 @@ def close_files(files):
 class Http:
     def __init__(self, retries):
         self.session = requests.Session()
-        self.session.headers['User-Agent'] = 'SensusCarPlay-release-sync/1.0'
+        self.session.headers['User-Agent'] = 'CarPlayLab-release-sync/1.0'
         self.retries = retries
         self.retry_base = 1.0
 
@@ -348,7 +347,7 @@ def parse_args(argv=None):
                    help='If the tag is missing on Gitee, create it at this ref (branch/SHA). '
                         'Leave empty to only wait for the mirror.')
     p.add_argument('--github-repo', default=os.environ.get('GITHUB_REPOSITORY') or '', help='owner/repo')
-    p.add_argument('--gitee-repo', default=os.environ.get('GITEE_REPO') or DEFAULT_GITEE_REPO, help='owner/repo')
+    p.add_argument('--gitee-repo', default=os.environ.get('GITEE_REPO') or '', help='owner/repo')
     p.add_argument('--gitee-api', default=os.environ.get('GITEE_API_URL') or DEFAULT_GITEE_API)
     p.add_argument('--github-api', default=os.environ.get('GITHUB_API_URL') or DEFAULT_GITHUB_API)
     p.add_argument('--wait-tag-seconds', type=int,
@@ -615,6 +614,8 @@ def run(args):
         raise SyncError('缺少 --tag 或环境变量 TAG')
     if not (args.github_repo or '').strip():
         raise SyncError('缺少 --github-repo 或环境变量 GITHUB_REPOSITORY')
+    if not (args.gitee_repo or '').strip():
+        raise SyncError('缺少 --gitee-repo 或环境变量 GITEE_REPO')
 
     token = os.environ.get('GITEE_TOKEN', '').strip()
     if not token:
