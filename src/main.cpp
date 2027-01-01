@@ -448,7 +448,7 @@ public:
       const bool kept=cluster::set(k,v);
       ihu_log(L"[host] driver display, setting %u: %u, %s",k,v,kept ? L"kept" : L"NOT kept");
       showMap();
-      askAgain();
+      if(kept) askAgain();
       return;
     }
     if(what==29) {
@@ -495,7 +495,7 @@ if(what==22) {
       const bool done=cluster::set(k,v);
       ihu_log(L"[host] dashboard %s: %s%s",what==13 ? L"turn card" : L"arrival time",v ? L"shown" : L"hidden",done ? L"" : L", it could not be changed");
       showMap();
-      askAgain();
+      if(done) askAgain();
       return;
     }
     if(what==23 || what==24) {

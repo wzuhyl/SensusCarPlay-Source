@@ -41,7 +41,7 @@ of two displays:
 | | Size | |
 |---|---|---|
 | centre | 748 × 856 | with a touch screen |
-| driver display | 640 × 480 (or 720 × 540 / 800 × 600, scaled back), of which 464 × 380 are free of the gauges | `maps:/car/instrumentcluster…`; the address is built by `cluster::url()` and defaults to `maps:/car/instrumentcluster?showCompass=no&showETA=yes&showSpeedLimit=user` |
+| driver display | 640 × 480 (or 720 × 540 / 800 × 600 / 960 × 720, scaled back), of which 464 × 380 are free of the gauges | `maps:/car/instrumentcluster…`; the address is built by `cluster::url()` and defaults to `maps:/car/instrumentcluster?showCompass=no&showETA=yes&showSpeedLimit=user` |
 
 The address is built from the driver display settings (section 5). With the default address the phone chooses the driver display's content itself; Google Maps brings its own picture there, with its information.
 
@@ -69,11 +69,13 @@ The settings page has a **Driver display** tab, ported from upstream's `driver-d
 
 * what is shown: `Map + directions`, `Map only` or `Directions` — changes the path of the driver display address (`/car/instrumentcluster`, `/map` or `/instructioncard`);
 * where the directions go: `Auto`, `Left`, `Right` or `Top` — adds `maneuverLayout=leftAligned`, `rightAligned` or `topAligned` for `Map + directions` and `Directions`, and is not sent for `Map only` (which has no directions to place);
-* resolution: 640 × 480, 720 × 540 or 800 × 600 — the phone draws more detail and the picture is scaled back; the driver output stays 640 × 480;
-* map zoom: −5 to +5, changed in steps after about 6 seconds, with both the 11-dot scale (each dot can be clicked to pick a step) and the − / text / + buttons; Waze ignores it;
+* resolution: 640 × 480, 720 × 540, 800 × 600 or 960 × 720 — the phone draws more detail and the picture is scaled back to 640 × 480. The 960-pixel mode requests 30 frames per second;
+* map zoom: −5 to +5. Initial steps start six seconds after the first map frame. Subsequent changes send the difference from the last transmitted level and are spaced 600 ms apart. The phone's navigation app decides whether to apply the commands;
 * arrival time: `showETA=yes` or `no`.
 
-The five bytes are kept in `data/map-view` on the radio; the older `nav-card-off` and `eta-off` flags are migrated when first read. Changing a setting while connected makes the receiver read the new values first and ask the phone for the map again; the zoom step state is only reset when the map address or zoom level changes, so zoom steps start about 6 seconds after the first map pictures arrive (if the phone's picture does not change, reconnect once). The resolution is announced in `/info`, so a new resolution takes effect on the next connection. The General tab shows a summary of the current choice; **Reset to defaults** is at the bottom of the Driver display tab beside the note; the Test tab stays inside the settings page with the tab bar visible and keeps the existing CarLife AOA, wireless test, log/storage and start-with-car functions.
+The five bytes are kept in `data/map-view` on the radio. The older `nav-card-off` and `eta-off` flags are migrated when first read. While connected, the receiver reads the stored settings after the UI announces a successful write. A temporary read failure leaves the active settings in place. A change to resolution or the AMap compatibility mode takes effect on the next connection, when `/info` describes the new display. Zoom-only changes send relative steps without re-opening the map scene. The General tab shows a summary of the current choice, and **Reset to defaults** is at the bottom of the Driver display tab.
+
+The AMap compatibility option follows the display parameters documented by [VoCao WH/V75](https://github.com/317241647/VoCao-Carplay/blob/3ae7ff3/docs/cluster-map-and-cards.md). It requests the complete instrument cluster scene, a top-aligned navigation card and ETA by default. The preset chooses a 960 × 720 display at 165 × 124 mm and a safe rectangle of (252, 54, 456, 560), scaled into the existing driver plane. After the first map frame, the receiver re-asserts `showUI` and `updateViewArea` for the instrument UUID at most three times, 1.2 seconds apart. The navigation app still draws the map and cards. This configuration is a candidate for vehicle testing in CN.
 
 ## 6. The sound
 

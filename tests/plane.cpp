@@ -34,6 +34,17 @@ int main() {
     // Pictures: grey, red, blue; the lines outside are transparent; never the buffer that is on show
     assert(give(100) && !cars() && disk.count(own) && disk.count(tried) && memory.size()==2); assert(seen(5,200)==0xff646464 && seen(639,413)==0xff646464 && !seen(5,33) && !seen(5,414) && !seen(639,479)); U before=regs[0x1b6];
     assert(give(76,84,255) && regs[0x1b6]!=before); U c=seen(320,34); wprintf(L"red %x\n",c); assert((c>>16&255)>250 && (c>>8&255)<4 && (c&255)<4); assert(!seen(5,33)); assert(give(29,255,107)); c=seen(1,100); wprintf(L"blue %x\n",c); assert((c&255)>250 && (c>>16&255)<4 && (c>>8&255)<4);
+    // A 960 x 720 instrument stream is scaled across the entire visible width and height.
+    // Check both halves of the source and that the car's masked top/bottom rows stay transparent.
+    {
+        const U w=960,h=720;
+        std::vector<plane::Byte> big(w*h*3/2,128);
+        for(U y=0;y<h;y++) for(U x=0;x<w;x++) big[y*w+x]=(plane::Byte)((y<h/2 ? 40 : 80)+(x<w/2 ? 0 : 80));
+        assert(plane::draw(big.data(),w,h,34,380));
+        assert(seen(0,34)==0xff282828 && seen(639,34)==0xff787878);
+        assert(seen(0,413)==0xff505050 && seen(639,413)==0xffa0a0a0);
+        assert(!seen(0,33) && !seen(639,414));
+    }
     const DWORD t=GetTickCount(); for(int i=0;i<40;i++) assert(give((plane::Byte)i)); assert(GetTickCount()-t>=39*20 && seen(9,99)==0xff272727 && !disk.count(tried));
     // A map that stands still: the navigation hides the plane, the car sets its addresses again
     regs[0x27d]=0; Sleep(520); assert(plane::stay() && shows==1 && regs[0x27d]==0x20 && seen(9,99)==0xff272727); home(); Sleep(520); assert(plane::stay() && !cars() && plane::taken==1 && seen(9,99)==0xff272727);

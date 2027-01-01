@@ -211,7 +211,7 @@ static bool open() {
 // ---- the picture: NV12, full range, BT.601. Only `lines` of it from `top` are seen; around them it is transparent.
 // A larger picture (cluster.h) is made smaller on the way: between two lines, then between two points. Its colours, of which there are only
 // half as many anyway, between two lines only.
-enum : U { Widest=912 };
+enum : U { Widest=960 };
 static void blend(Byte *to,const Byte *a,const Byte *b,U k,U n) {     // four at a time; k of 256 from b
     using Word=U __attribute__((may_alias));
     const U m=0xff00ff;

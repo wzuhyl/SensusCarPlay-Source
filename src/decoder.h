@@ -35,7 +35,7 @@ static Counter state,fault,phase;
 struct Rect { int x,y,w,h; };
 // The decoder's thread and the one that draws exchange one tightly packed NV12 picture.
 struct Motion {
-    enum : U { Width=912,Height=1024 };
+    enum : U { Width=960,Height=1024 };
     U vw,vh;                                              // changed only while nothing is drawn
     Counter active,takes,ready,decoded,drawn,skipped,sent;    // takes: somebody draws
     Counter available[2][32];

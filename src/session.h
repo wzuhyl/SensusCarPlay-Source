@@ -217,13 +217,23 @@ static bool offerTile;
 static void display(Node *to,bool map) {
     Node *d=w.add(to,w.dict());
     const bool multiple=offerTile && !map;
+    const bool compatible=map && cluster::amap();
     const unsigned wide=map?cluster::width():Width,high=map?cluster::of(480):Height;
-	w.set(d,"uuid",map?MapId:MainId); w.set(d,"type",map?111u:110u); w.set(d,"maxFPS",60u);
+    w.set(d,"uuid",map?MapId:MainId); w.set(d,"type",map?111u:110u); w.set(d,"maxFPS",map && (compatible || wide==960) ? 30u : 60u);
     w.set(d,"widthPixels",wide); w.set(d,"heightPixels",high);
     w.set(d,"widthPhysical",map?cluster::of(110):129u);
-    w.set(d,"heightPhysical",map?cluster::of(83):148u);
-    w.set(d,"features",10u); w.set(d,"primaryInputDevice",1u);
-    w.set(d,"cornerMasks",w.truth(false)); Node *adjacent=w.set(d,"adjacentViewAreas",w.array());
+    w.set(d,"heightPhysical",map?cluster::physicalHeight():148u);
+    if(compatible) {
+        // Describe a dedicated instrument cluster, as in VoCao WH/V75's AMap field tests.
+        w.set(d,"features",0u);
+        w.set(d,"uid",MapId); w.set(d,"name","Instrument Cluster");
+        w.add(w.set(d,"properties",w.array()),w.text("Instrument Cluster"));
+        w.set(d,"cornerMasks",0u); w.set(d,"limitedUI",0u); w.set(d,"limitedUIElements",w.array());
+    } else {
+        w.set(d,"features",10u); w.set(d,"primaryInputDevice",1u);
+        w.set(d,"cornerMasks",w.truth(false));
+    }
+    Node *adjacent=w.set(d,"adjacentViewAreas",w.array());
     if(multiple) w.add(adjacent,w.number(1));
     w.set(d,"uiAppearanceMode",0u); w.set(d,"uiAppearanceSetting",0u); w.set(d,"mapAppearanceMode",0u); w.set(d,"mapAppearanceSetting",0u);
     // On the driver display the gauges leave 464 x 380 of the surface free, from line 34 (dim.h). The directions
@@ -234,10 +244,13 @@ static void display(Node *to,bool map) {
         Node *v=w.add(areas,area(0,0,wide,h));
         // The tile picture fills the 748 x 504 view area, so the phone draws the whole UI and keeps the whole screen's own scale;
         // the radio still takes the touches in the upper TileTop lines, where the picture has no controls anyway.
-        Node *safe=w.set(v,"safeArea",map ? area(cluster::of(88),cluster::of(42),cluster::of(464),cluster::of(370)) : area(0,0,wide,h));
+        const auto bounds=cluster::safeArea();
+        Node *safe=w.set(v,"safeArea",map ? area(bounds.x,bounds.y,bounds.w,bounds.h) : area(0,0,wide,h));
         // With true the phone rounds the corners no longer, and not on the whole screen afterwards either (its own log, logi68)
-        w.set(safe,"drawUIOutsideSafeArea",w.truth(false));
-        w.set(v,"viewAreaTransitionControl",w.truth(multiple)); w.set(v,"viewAreaSupportsFocusTransfer",w.truth(false));
+        if(!compatible) {
+            w.set(safe,"drawUIOutsideSafeArea",w.truth(false));
+            w.set(v,"viewAreaTransitionControl",w.truth(multiple)); w.set(v,"viewAreaSupportsFocusTransfer",w.truth(false));
+        }
     }
     w.set(d,"initialViewArea",0u);
     if(map) w.set(d,"initialURL",cluster::url());
@@ -289,6 +302,7 @@ static unsigned info() {
     format(a,100,"media",0x800,0); format(a,100,"telephony",0x54,0x54); format(a,100,"speechRecognition",mono,mono); format(a,101,"default",0x800,0);
     a=w.set(r,"extendedFeatures",w.array());
     w.add(a,w.text("vocoderInfo")); w.add(a,w.text("enhancedRequestCarUI"));
+    if(cluster::amap()) { w.add(a,w.text("altScreen")); w.add(a,w.text("viewAreas")); }
     a=w.set(r,"displays",w.array());
     display(a,false); display(a,true);
     a=w.set(r,"hidDevices",w.array());
@@ -491,18 +505,28 @@ static void fingers() {
         finger(v);
     }
 }
-static unsigned mapAsked,mapTries,mapAskSeen,keyAt[2],zoomSeen,urlSeen;
-static char mapUrlSeen[160];
-static bool mapJustAsked;
-static bool sameUrl(const char *a,const char *b) { unsigned i=0; while(a[i] && a[i]==b[i]) ++i; return a[i]==b[i]; }
-static void askMap() {
+static unsigned mapAsked,mapTries,mapAskSeen,mapReadAt,keyAt[2];
+static bool updateMapArea() {
     w.clear();
     Node *p=w.dict();
-    w.set(p,"uuid",MapId); w.set(p,"url",cluster::url());
+    w.set(p,"uuid",MapId); w.set(p,"viewAreaIndex",0u);
+    w.set(p,"animationDurationMillis",0u); w.set(p,"adjacentViewAreas",w.array());
+    return command("updateViewArea",p);
+}
+static void askMap(bool refresh=false) {
+    const char *url=cluster::url();
+    w.clear();
+    Node *p=w.dict();
+    w.set(p,"uuid",MapId); w.set(p,"url",url);
     const bool shown=command("showUI",p);
-    const bool key=wholePicture(MapId);
+    if(cluster::amap()) ihu_log(L"[map] compatible view area requested: %u",updateMapArea());
+    const bool key=(!refresh || !cluster::amap()) && wholePicture(MapId);
+    wchar_t address[160]; unsigned n=0;
+    for(;url[n] && n+1<sizeof address/sizeof *address;n++) address[n]=(wchar_t)url[n];
+    address[n]=0;
     ihu_log(L"[events] asked for the driver display: %u %u",shown,key);
-    mapAsked=GetTickCount(); ++mapTries;
+    ihu_log(L"[map] %u x %u, %s, zoom %u",cluster::width(),cluster::of(480),address,(unsigned)cluster::now[cluster::Zoom]);
+    if(!refresh) { mapAsked=GetTickCount(); ++mapTries; }
 }
 // One step. The phone hands it to the app that draws the map, and does not say what became of it
 static bool zoomMap(bool out) { w.clear(); Node *p=w.dict(); w.set(p,"uuid",MapId); w.set(p,"zoomDirection",out ? 1u : 0u); return command("changeMapZoomLevel",p); }
@@ -726,6 +750,7 @@ bool Line::session(const Request &r) {
             if(type==110 || type==111) {
                 const unsigned map=type-110;
                 screen[map].begin(verify.shared,id);
+                if(map) cluster::restart();
                 Node *o=w.add(all,w.dict());
                 w.set(o,"type",type); w.set(o,"dataPort",port[Screen+map]);
             } else if(type==100 || type==101) {
@@ -916,8 +941,7 @@ void Line::read() {
 static void begin(check::Status &s,bool tile=false) {
     offerTile=tile; shared::area->across=0;
     resize.reset();
-    cluster::read(); zoomSeen=cluster::now[cluster::Zoom];
-    { const char *u=cluster::url(); unsigned n=0; while(u[n] && n+1<sizeof mapUrlSeen) { mapUrlSeen[n]=u[n]; ++n; } mapUrlSeen[n]=0; urlSeen=1; }
+    cluster::read();
     cluster::restart();
     status=&s;
     for(Line &l:lines) l.line=None;
@@ -940,34 +964,37 @@ static void step(unsigned ms) {
     if(n<0) { ihu_log(L"[net] waiting: %d",sock::fault()); Sleep(200); }
     const unsigned t=GetTickCount();
     if(clock_.phone.b[0] && t-clock_.last>=1000) askTime();
-    if(events.line!=None && status->now && __atomic_load_n(&shared::area->mapAsk,__ATOMIC_ACQUIRE)!=mapAskSeen) {
-        mapAskSeen=__atomic_load_n(&shared::area->mapAsk,__ATOMIC_ACQUIRE);
-        ihu_log(L"[events] the dashboard settings changed: asking again");
-        mapTries=0; mapAsked=0;
-        cluster::read();
-        if(cluster::now[cluster::Zoom]!=zoomSeen || !urlSeen || !sameUrl(cluster::url(),mapUrlSeen)) {
-            zoomSeen=cluster::now[cluster::Zoom]; urlSeen=1;
-            const char *u=cluster::url(); unsigned n=0; while(u[n] && n+1<sizeof mapUrlSeen) { mapUrlSeen[n]=u[n]; ++n; } mapUrlSeen[n]=0;
-            cluster::restart();
+    const unsigned mapRequest=__atomic_load_n(&shared::area->mapAsk,__ATOMIC_ACQUIRE);
+    if(events.line!=None && status->now && mapRequest!=mapAskSeen && t-mapReadAt>=100) {
+        mapReadAt=t;
+        const unsigned oldView=cluster::now[cluster::View],oldSide=cluster::now[cluster::Side],oldEta=cluster::now[cluster::Eta];
+        bool reconnect=false;
+        // Read only after the UI has written a setting. A temporarily unavailable file is retried
+        // without discarding the live configuration or restarting the zoom.
+        if(cluster::readActive(reconnect)) {
+            mapAskSeen=mapRequest;
+            if(reconnect) ihu_log(L"[map] the new geometry or compatibility mode needs a new connection");
+            const bool newScene=oldView!=cluster::now[cluster::View];
+            const bool newSide=oldSide!=cluster::now[cluster::Side] && !cluster::amap() && cluster::now[cluster::View]!=cluster::MapOnly;
+            if(newScene || newSide || oldEta!=cluster::now[cluster::Eta]) {
+                cluster::sceneChanged(newScene,t);
+                mapTries=0; mapAsked=0;
+                askMap(screen[1].count!=0);
+            }
         }
-        askMap();
-        mapJustAsked=1;
     }
     if(events.line!=None && status->now && screen[0].wanted && !screen[1].count && mapTries<4 && (!mapTries || t-mapAsked>5000)) askMap();
     if(events.line!=None && status->now) {
-        cluster::read();
-        const char *u=cluster::url();
-        if(cluster::now[cluster::Zoom]!=zoomSeen || !sameUrl(u,mapUrlSeen)) {
-            zoomSeen=cluster::now[cluster::Zoom]; urlSeen=1;
-            unsigned n=0; const char *from=u; while(from[n] && n+1<sizeof mapUrlSeen) { mapUrlSeen[n]=from[n]; ++n; } mapUrlSeen[n]=0;
-            cluster::restart();
-        }
         switch(const unsigned what=cluster::due(screen[1].count,t)) {
-            case 0: break;
-            case 1: if(!mapJustAsked) askMap(); break;
-            default: ihu_log(L"[map] a step %s: %u",what==2 ? L"nearer" : L"further away",zoomMap(what==3)); break;
+            case cluster::Idle: break;
+            case cluster::Refresh: askMap(true); break;
+            default: {
+                const bool sent=zoomMap(what==cluster::Further);
+                cluster::zoomResult(what,sent);
+                ihu_log(L"[map] a step %s: %u, sent level %u, wanted %u",what==cluster::Nearer ? L"nearer" : L"further away",sent,cluster::zoomSent,(unsigned)cluster::now[cluster::Zoom]);
+                break;
+            }
         }
-        mapJustAsked=0;
     }
     if(events.line!=None && status->now) {
         if(resize.pending || shared::area->confirmed==shared::Unknown) fingersDone=shared::area->fingers;

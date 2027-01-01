@@ -10,6 +10,24 @@
 #include <iterator>
 static std::string dir;
 static std::string slurp(const std::string &p) { std::ifstream f(p,std::ios::binary); return std::string(std::istreambuf_iterator<char>(f),{}); }
+// The receiver reads its persisted map settings from the same directory as the test phone.
+int wsprintfW(wchar_t *out,const wchar_t *format,...) {
+    std::wstring f(format);
+    for(size_t i;(i=f.find(L"%s"))!=f.npos;) f.replace(i,2,L"%ls");
+    va_list a; va_start(a,format); const int n=vswprintf(out,340,f.c_str(),a); va_end(a);
+    return n;
+}
+HANDLE CreateFileW(const wchar_t *path,DWORD,DWORD,void*,DWORD how,DWORD,HANDLE) {
+    if(how!=OPEN_EXISTING) return INVALID_HANDLE_VALUE;
+    const wchar_t *last=wcsrchr(path,L'\\');
+    if(last) path=last+1;
+    std::string name;
+    for(;*path;path++) name+=(char)*path;
+    FILE *f=fopen((dir+"/"+name).c_str(),"rb");
+    return f ? (HANDLE)f : INVALID_HANDLE_VALUE;
+}
+BOOL ReadFile(HANDLE handle,void *to,DWORD n,DWORD *got,void*) { *got=(DWORD)fread(to,1,n,(FILE*)handle); return !ferror((FILE*)handle); }
+BOOL CloseHandle(HANDLE handle) { return !fclose((FILE*)handle); }
 DWORD GetTickCount() { static const auto zero=std::chrono::steady_clock::now(); return 4294960000u+(DWORD)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-zero).count(); }
 void Sleep(DWORD ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 void ihu_log(const wchar_t *f,...) {
@@ -34,13 +52,23 @@ int main(int,char **a) {
     sock::four=getenv("FOUR")!=0;
     if(!pairing::begin() || !session::openDoors()) return 2;
     shared::area=new shared::Area(); shared::clear();
+    cluster::home=L"";
     session::begin(s,getenv("LIVE_TILE")!=0);
     shared::area->place=shared::Whole;
     bool moved=false;
+    const bool watchMap=getenv("CLUSTER_AMAP")!=0;
+    std::string mapSettings=watchMap ? slurp(dir+"/map-view") : "";
     printf("port %u\n",session::port[0]); fflush(stdout);
     const unsigned begun=GetTickCount();
     while(GetTickCount()-begun<(unsigned)atoi(a[2])*1000) {
         session::step(20);
+        if(watchMap) {
+            const std::string settings=slurp(dir+"/map-view");
+            if(settings.size()==cluster::Count && settings!=mapSettings) {
+                mapSettings=settings;
+                __atomic_add_fetch(&shared::area->mapAsk,1u,__ATOMIC_RELEASE);
+            }
+        }
         if(s.map && !moved) { shared::area->place=shared::Tile; moved=true; }
         if(shared::area->confirmed && s.map) {
             // Grant the moves requested by the dock, like the app and the radio together.

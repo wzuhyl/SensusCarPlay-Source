@@ -72,10 +72,10 @@ Item {
     // 随车启动（上游 1.0.0）：开关状态与保存失败提示
 property int autoStart: 0
     // 设置页（连接前与从 CarPlay 的 CarPlay+ 图标回到主界面后都可以进入）
-    property int mapView: 0                              // 仪表显示：0 地图 + 导航，1 仅地图，2 仅导航
+    property int mapView: 0                              // 仪表显示：0 地图 + 导航，1 仅地图，2 仅导航，3 高德兼容
     property int mapSide: 0                              // 导航提示位置：0 自动，1 左，2 右，3 顶
     property int mapEta: 1                               // 仪表地图显示到达剩余时间
-    property int mapSize: 0                              // 仪表分辨率：640 / 720 / 800
+    property int mapSize: 0                              // 仪表分辨率：640 / 720 / 800 / 960
     property int mapZoom: 5                              // 仪表地图缩放：0 最远，5 标准，10 最近
     property int settingsTab: 0                          // 设置页：0 通用，1 仪表显示，2 测试
     property int audioRoute: 1                           // CarPlay 声音：0 原车导航，1 媒体音频，2 语音助手音频
@@ -161,8 +161,8 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
         return root.mapZoom === 5 ? "标准" : root.mapZoom < 5 ? (5 - root.mapZoom) + " 级更远" : (root.mapZoom - 5) + " 级更近"
     }
     function mapSummary() {
-        var v = root.mapView === 0 ? "地图 + 导航" : root.mapView === 1 ? "仅地图" : "仅导航"
-        var s = root.mapSize === 0 ? "640 × 480" : root.mapSize === 1 ? "720 × 540" : "800 × 600"
+        var v = ["地图 + 导航", "仅地图", "仅导航", "高德兼容"][root.mapView]
+        var s = ["640 × 480", "720 × 540", "800 × 600", "960 × 720"][root.mapSize]
         return v + " · " + s + " · " + root.zoomText() + " · 到达时间" + (root.mapEta ? "开" : "关")
     }
     Timer { running: !!sure; interval: 5000; onTriggered: sure=0 }
@@ -706,10 +706,10 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                         Row {
                             anchors.fill: parent; anchors.margins: 4; spacing: 4
                             Repeater {
-                                model: ["地图 + 导航", "仅地图", "仅导航"]
+                                model: ["地图 + 导航", "仅地图", "仅导航", "高德兼容"]
                                 Rectangle {
                                     objectName: "mapViewOption" + index
-                                    width: (showSeg.width - 16) / 3; height: parent.height; radius: 11
+                                    width: (showSeg.width - 20) / 4; height: parent.height; radius: 11
                                     color: root.mapView === index ? root.cFill : "transparent"
                                     Text {
                                         anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
@@ -728,7 +728,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                     y: showCard.y + showCard.height + 16; width: parent.width; height: 104; radius: 24
                     color: root.cCard; border.color: root.cBorder; border.width: 1
                     Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "导航提示位置" }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 240; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: root.mapView !== 1 ? "地图 + 导航 / 仅导航" : "仅地图不显示提示" }
+                    Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 240; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: root.mapView === 3 ? "高德兼容使用顶部提示" : root.mapView !== 1 ? "地图 + 导航 / 仅导航" : "仅地图不显示提示" }
                     Rectangle {
                         id: sideSeg; x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
                         color: root.cSegTrack; border.color: root.cBorder; border.width: 1
@@ -739,15 +739,15 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                                 Rectangle {
                                     objectName: "mapSideOption" + index
                                     width: (sideSeg.width - 20) / 4; height: parent.height; radius: 11
-                                    opacity: root.mapView !== 1 && root.libraries !== 1 ? 1 : 0.45
-                                    color: root.mapSide === index && root.mapView !== 1 ? root.cFill : "transparent"
+                                    opacity: root.mapView !== 1 && root.mapView !== 3 && root.libraries !== 1 ? 1 : 0.45
+                                    color: (root.mapView === 3 ? index === 3 : root.mapSide === index && root.mapView !== 1) ? root.cFill : "transparent"
                                     Text {
                                         anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
                                         fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
-                                        font.pixelSize: 17; font.bold: root.mapSide === index && root.mapView !== 1
-                                        color: root.mapSide === index && root.mapView !== 1 ? root.cOnFill : root.cText; text: modelData
+                                        font.pixelSize: 17; font.bold: root.mapView === 3 ? index === 3 : root.mapSide === index && root.mapView !== 1
+                                        color: font.bold ? root.cOnFill : root.cText; text: modelData
                                     }
-                                    MouseArea { anchors.fill: parent; enabled: root.libraries !== 1 && root.mapView !== 1; onClicked: root.probe(256 + 16 + index) }
+                                    MouseArea { anchors.fill: parent; enabled: root.libraries !== 1 && root.mapView !== 1 && root.mapView !== 3; onClicked: root.probe(256 + 16 + index) }
                                 }
                             }
                         }
@@ -765,10 +765,10 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                         Row {
                             anchors.fill: parent; anchors.margins: 4; spacing: 4
                             Repeater {
-                                model: ["640 × 480", "720 × 540", "800 × 600"]
+                                model: ["640 × 480", "720 × 540", "800 × 600", "960 × 720"]
                                 Rectangle {
                                     objectName: "mapSizeOption" + index
-                                    width: (sizeSeg.width - 16) / 3; height: parent.height; radius: 11
+                                    width: (sizeSeg.width - 20) / 4; height: parent.height; radius: 11
                                     color: root.mapSize === index ? root.cFill : "transparent"
                                     Text {
                                         anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
@@ -1163,7 +1163,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                 visible: root.settingsTab !== 2
                 width: root.settingsTab === 1 ? parent.width - 72 - 120 : parent.width - 72
                 wrapMode: Text.WordWrap; font.pixelSize: 13; lineHeight: 1.3; color: root.cSub
-                text: root.settingsTab === 1 ? ("由 iPhone 绘制：内容 / 位置 / 到达时间即时生效；分辨率下次连接生效（当前 " + (root.mapSize === 0 ? "640 × 480" : root.mapSize === 1 ? "720 × 540" : "800 × 600") + "）；缩放约 6 秒后生效，Waze 不支持。") :
+                text: root.settingsTab === 1 ? (root.mapView === 3 ? "高德兼容：原生地图和顶部导航卡。切换兼容模式或分辨率后请重新连接。地图比例尺命令由手机导航 App 处理。" : "切换兼容模式或分辨率后请重新连接。内容、提示位置和到达时间由手机绘制；地图缩放由导航 App 处理。") :
                                               "声音输出在下次播放声音时生效；播报时压低幅度立即生效。"
             }
         }

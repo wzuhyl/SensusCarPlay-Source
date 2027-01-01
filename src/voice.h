@@ -122,9 +122,8 @@ enum AudioRoute { RouteNav=0, RouteMedia=1, RouteVoice=2 };
 static volatile int route=RouteMedia;                     // selected radio output (qml/main.qml, main.cpp)
 static unsigned waiting(int i) { Sound &s=area->sound[i]; return (__atomic_load_n(&s.in,__ATOMIC_ACQUIRE)-s.out)/(s.channels ? s.channels : 1); }
 static void drop(int i) { Sound &s=area->sound[i]; __atomic_store_n(&s.out,__atomic_load_n(&s.in,__ATOMIC_ACQUIRE),__ATOMIC_RELEASE); plays[i].on=false; }
-static unsigned part=Frames;                              // of the output's samples, written at a time
 // Adds a stream to the mix, brought to the output's rate. It starts with 80 ms in hand, and again after a gap.
-static bool add(int i,int *mix,unsigned rate,int loud,int endLevel) {
+static bool add(int i,int *mix,unsigned rate,int loud,int endLevel,unsigned frames) {
     Sound &s=area->sound[i]; Play &p=plays[i];
     // One sample is always left over (below). After mono that is half of a pair: left and right would be changed over
     if(p.turn!=s.turn) { p.turn=s.turn; p.on=p.trimmed=false; p.pos=0; if(s.channels==2 && ((__atomic_load_n(&s.in,__ATOMIC_ACQUIRE)-s.out)&1)) __atomic_store_n(&s.out,s.out+1,__ATOMIC_RELEASE); }
@@ -141,8 +140,8 @@ static bool add(int i,int *mix,unsigned rate,int loud,int endLevel) {
     const unsigned step=(from<<16)/rate;
     // Interpolate the gain across the buffer so short fades do not step every 10 ms.
     int gain=loud<<16;
-    const int delta=loud==endLevel ? 0 : (endLevel-loud)*65536/(int)part;
-    for(unsigned k=0;k<part;k++) {
+    const int delta=loud==endLevel ? 0 : (endLevel-loud)*65536/(int)frames;
+    for(unsigned k=0;k<frames;k++) {
         if(have<2) { p.on=false; if(s.on) ++area->gaps; break; }
         const unsigned at=s.out; const int f=(int)(p.pos>>8);
         const int a=s.data[at%Sound::Size],b=s.data[(at+c)%Sound::Size],left=a+((b-a)*f>>8);
@@ -159,17 +158,19 @@ static bool add(int i,int *mix,unsigned rate,int loud,int endLevel) {
     return true;
 }
 enum Streams { Both, MainOnly, DirectionsOnly };
-static void fill(short *out,unsigned rate,Streams streams=Both) {
-    static int mix[Frames*2];
-    memset(mix,0,sizeof mix);
-    if(streams!=MainOnly && (streams==DirectionsOnly || !__atomic_load_n(&navSplit,__ATOMIC_ACQUIRE))) add(1,mix,rate,256,256);
+static void fill(short *out,unsigned rate,Streams streams=Both,unsigned frames=Frames) {
+    // The media thread and the Notice worker can fill different outputs concurrently.
+    // Their intermediate samples must belong to the call, not to both threads.
+    int mix[Frames*2];
+    memset(mix,0,frames*2*sizeof(int));
+    if(streams!=MainOnly && (streams==DirectionsOnly || !__atomic_load_n(&navSplit,__ATOMIC_ACQUIRE))) add(1,mix,rate,256,256,frames);
     if(streams!=DirectionsOnly) {
         const int low=area->sound[0].kind==1 ? __atomic_load_n(&duckLow,__ATOMIC_RELAXED) : 256;      // music is softer while somebody speaks
         const int first=level;
         if(voiceNow()) level=level>low+16 ? level-16 : low; else level=level<252 ? level+4 : 256;
-        add(0,mix,rate,first,level);
+        add(0,mix,rate,first,level,frames);
     }
-    for(unsigned i=0;i<part*2;i++) out[i]=(short)(mix[i]>32767 ? 32767 : mix[i]<-32768 ? -32768 : mix[i]);
+    for(unsigned i=0;i<frames*2;i++) out[i]=(short)(mix[i]>32767 ? 32767 : mix[i]<-32768 ? -32768 : mix[i]);
 }
 // ---- playing
 static int (*wOpen)(HANDLE*,unsigned,const Format*,DWORD,DWORD,DWORD),(*wPrepare)(HANDLE,Header*,unsigned),(*wUnprepare)(HANDLE,Header*,unsigned),(*wWrite)(HANDLE,Header*,unsigned),(*wReset)(HANDLE),(*wClose)(HANDLE);
@@ -469,7 +470,7 @@ next:
     if(e) { if(second!=~0u && d!=second) { if(media) { __atomic_store_n(&navSplit,0,__ATOMIC_RELEASE); while(__atomic_load_n(&navSplitBusy,__ATOMIC_ACQUIRE)) Sleep(3); notice.close(); media=false; mediaBad=true; if(!lent::start(kind)) return false; lent_=true; } d=second; k=0; goto next; } if(lent_) lent::stop(); return false; }
     if(media) { notice.close(); __atomic_store_n(&navSplitTurn,turn,__ATOMIC_RELEASE); __atomic_store_n(&navSplit,1,__ATOMIC_RELEASE); }
     c=tries[k].channels; rate=tries[k].rate;
-    part=s.call ? rate/100 : (unsigned)Frames;            // short ones for a call: nobody likes to be answered late
+    const unsigned part=s.call ? rate/100 : (unsigned)Frames; // short ones for a call: nobody likes to be answered late
     stuck=false; written=0;
     const unsigned prepared=prepareOutput(out,header,samples,part*c*2);
     good=prepared==Buffers;
@@ -502,7 +503,7 @@ next:
         // The phone sends all the time. Without this the radio would stay quiet when the receiver has gone.
         if(now-came>silent) { ihu_log(L"[lent] nothing comes from the phone"); wanted=false; break; }
         if(!(*flags&Done)) { Sleep(3); i=(i+Buffers-1)%Buffers; continue; }
-        fill(mixed,rate);
+        fill(mixed,rate,Both,part);
         for(unsigned n=0;n<part;n++) if(c==2) { samples[i][2*n]=mixed[2*n]; samples[i][2*n+1]=mixed[2*n+1]; } else samples[i][n]=(short)((mixed[2*n]+mixed[2*n+1])/2);
         *flags&=~(DWORD)Done;
         attempted=true;
@@ -512,7 +513,6 @@ next:
     // What is still in the buffers is the end of a word.
     if(good && !(media && !carPlays())) for(unsigned i=0;i<prepared;i++) { const unsigned t=GetTickCount(); while(!(*(volatile DWORD*)&header[i].flags&Done) && GetTickCount()-t<200) Sleep(3); }
     const bool closed=closeOutput(out,header,prepared,attempted);
-    part=Frames;
     if(media) { __atomic_store_n(&navSplit,0,__ATOMIC_RELEASE); while(__atomic_load_n(&navSplitBusy,__ATOMIC_ACQUIRE)) Sleep(3); notice.close(); }
     if(!closed || outputBlocked) { if(lent_) lent::stop(); return false; }
     // This output takes nothing: the other one, while the radio still holds back.
@@ -766,7 +766,6 @@ static bool playNavOverMedia(unsigned turn) {
     if(d==~0u) return false;
     const Format f={1,1,16000,32000,2,16,0};
     HANDLE out=0; int e=1,written=0,idle=GetTickCount(); bool good=true;
-    part=Frames;
     e=wOpen(&out,d,&f,0,0,0);
     ihu_log(L"[nav] directions on output %u at 16000 Hz, 1 channel: %d (0 is good)",d,e);
     if(e) return false;
@@ -797,7 +796,7 @@ static bool playNavOverMedia(unsigned turn) {
         if(voiceNow()) idle=GetTickCount();
         if((int)(GetTickCount()-idle)>300) break;
         memset(mix,0,sizeof mix);
-        add(1,mix,16000,256,256);
+        add(1,mix,16000,256,256,Frames);
         for(unsigned n=0;n<Frames;n++) { const int v=(mix[2*n]+mix[2*n+1])/2; samples[i][n]=(short)(v>32767 ? 32767 : v<-32768 ? -32768 : v); }
         *flags&=~(DWORD)Done;
         attempted=true;

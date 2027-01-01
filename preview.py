@@ -162,7 +162,7 @@ for tab, width in (('settingsTab0', None), ('settingsTab1', None), ('settingsTab
 calls.clear(); press('settingsDashEntry'); QTest.qWait(30)
 assert root.property('settingsTab') == 1 and find(root, 'dashTab').property('visible')
 view.grabWindow().save(str(base/'out/settings-dash.png'))
-for idx in (0, 1, 2):
+for idx in (0, 1, 2, 3):
     root.setProperty('mapView', idx); QTest.qWait(20)
     calls.clear(); press(f'mapViewOption{idx}'); assert calls == [256 + idx], (idx, calls)
     b = find(root, f'mapViewOption{idx}'); assert b.childItems()[0].property('paintedWidth') < b.width() - 8, (idx, b.childItems()[0].property('paintedWidth'), b.width())
@@ -176,8 +176,10 @@ assert find(root, 'mapSideOption2').property('opacity') == 1, find(root, 'mapSid
 root.setProperty('mapView', 1); QTest.qWait(20)
 calls.clear(); press('mapSideOption1'); assert calls == [], calls
 assert find(root, 'mapSideOption1').property('opacity') < 1, find(root, 'mapSideOption1').property('opacity')
+root.setProperty('mapView', 3); QTest.qWait(20)
+calls.clear(); press('mapSideOption1'); assert calls == [], calls
 root.setProperty('mapView', 0)
-for idx in (0, 1, 2):
+for idx in (0, 1, 2, 3):
     root.setProperty('mapSize', idx); QTest.qWait(20)
     calls.clear(); press(f'mapSizeOption{idx}'); assert calls == [256 + 48 + idx], (idx, calls)
 for zoom, name, want in ((5, 'mapZoomIn', 256 + 64 + 6), (5, 'mapZoomOut', 256 + 64 + 4)):

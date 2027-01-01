@@ -97,10 +97,41 @@ static void cleanupTest() {
     delete area; area=nullptr;
     fwprintf(stdout,L"Audio output cleanup: OK\n"); fflush(stdout);
 }
+// Media and the plain-Notice worker mix different streams at the same time.
+// Each output must contain only its own samples, including when their fills overlap.
+static void parallelMixTest() {
+    area=new shared::Area();
+    navSplit=1; level=256; voiceAt=0;
+    for(unsigned i=0;i<2;i++) {
+        Sound &s=area->sound[i];
+        s.turn=1; s.kind=3; s.rate=48000; s.channels=1; s.in=Sound::Size;
+        std::fill(s.data,s.data+Sound::Size,(short)(i ? 9000 : 1000));
+    }
+    std::atomic<unsigned> arrived{0},bad{0};
+    auto render=[&](unsigned i) {
+        short samples[Frames*2];
+        const short expected=i ? 9000 : 1000;
+        const unsigned frames=i ? Frames : 240;
+        for(unsigned round=0;round<2000;round++) {
+            area->sound[i].out=0; plays[i]=Play{};
+            arrived.fetch_add(1);
+            while(arrived.load()<2*(round+1)) std::this_thread::yield();
+            std::fill(samples,samples+Frames*2,(short)-1);
+            fill(samples,48000,i ? DirectionsOnly : MainOnly,frames);
+            for(unsigned j=0;j<Frames*2;j++) if(samples[j]!=(j<frames*2 ? expected : -1)) ++bad;
+        }
+    };
+    std::thread main(render,0),directions(render,1);
+    main.join(); directions.join();
+    fwprintf(stderr,L"parallel mixer: %u samples from the wrong output\n",bad.load());
+    assert(bad==0);
+    delete area; area=nullptr;
+}
 static void lentTest(); static void mediaTest(); static void noticeTest(); static void navTest();
 int main(int n,char **v_) {
     setvbuf(stdout,0,_IONBF,0);
     if(n>1 && !strcmp(v_[1],"cleanup")) { cleanupTest(); return 0; }
+    if(n>1 && !strcmp(v_[1],"parallel-mix")) { parallelMixTest(); return 0; }
     area=new shared::Area(); std::thread(player).detach(); std::thread(recorder).detach(); begin(); while(!area->soundReady) Sleep(10);
     if(n>1 && !strcmp(v_[1],"media")) mediaTest();
     if(n>1 && !strcmp(v_[1],"notice")) noticeTest();
