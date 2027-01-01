@@ -217,13 +217,12 @@ static bool offerTile;
 static void display(Node *to,bool map) {
     Node *d=w.add(to,w.dict());
     const bool multiple=offerTile && !map;
-    const bool compatible=map && cluster::amap();
     const unsigned wide=map?cluster::width():Width,high=map?cluster::of(480):Height;
-    w.set(d,"uuid",map?MapId:MainId); w.set(d,"type",map?111u:110u); w.set(d,"maxFPS",map && (compatible || wide==960) ? 30u : 60u);
+    w.set(d,"uuid",map?MapId:MainId); w.set(d,"type",map?111u:110u); w.set(d,"maxFPS",map ? 30u : 60u);
     w.set(d,"widthPixels",wide); w.set(d,"heightPixels",high);
     w.set(d,"widthPhysical",map?cluster::of(110):129u);
     w.set(d,"heightPhysical",map?cluster::physicalHeight():148u);
-    if(compatible) {
+    if(map) {
         // Describe a dedicated instrument cluster, as in VoCao WH/V75's AMap field tests.
         w.set(d,"features",0u);
         w.set(d,"uid",MapId); w.set(d,"name","Instrument Cluster");
@@ -236,8 +235,7 @@ static void display(Node *to,bool map) {
     Node *adjacent=w.set(d,"adjacentViewAreas",w.array());
     if(multiple) w.add(adjacent,w.number(1));
     w.set(d,"uiAppearanceMode",0u); w.set(d,"uiAppearanceSetting",0u); w.set(d,"mapAppearanceMode",0u); w.set(d,"mapAppearanceSetting",0u);
-    // On the driver display the gauges leave 464 x 380 of the surface free, from line 34 (dim.h). The directions
-    // begin 8 lines lower, or they would touch the upper edge of the map.
+    // The driver's display has a narrower safe area for cards and map focus between the gauges.
     Node *areas=w.set(d,"viewAreas",w.array());
     for(unsigned i=0;i<(multiple ? 2u : 1u);i++) {
         const unsigned h=i ? (unsigned)shared::TileHeight : high;
@@ -247,7 +245,7 @@ static void display(Node *to,bool map) {
         const auto bounds=cluster::safeArea();
         Node *safe=w.set(v,"safeArea",map ? area(bounds.x,bounds.y,bounds.w,bounds.h) : area(0,0,wide,h));
         // With true the phone rounds the corners no longer, and not on the whole screen afterwards either (its own log, logi68)
-        if(!compatible) {
+        if(!map) {
             w.set(safe,"drawUIOutsideSafeArea",w.truth(false));
             w.set(v,"viewAreaTransitionControl",w.truth(multiple)); w.set(v,"viewAreaSupportsFocusTransfer",w.truth(false));
         }
@@ -302,7 +300,7 @@ static unsigned info() {
     format(a,100,"media",0x800,0); format(a,100,"telephony",0x54,0x54); format(a,100,"speechRecognition",mono,mono); format(a,101,"default",0x800,0);
     a=w.set(r,"extendedFeatures",w.array());
     w.add(a,w.text("vocoderInfo")); w.add(a,w.text("enhancedRequestCarUI"));
-    if(cluster::amap()) { w.add(a,w.text("altScreen")); w.add(a,w.text("viewAreas")); }
+    w.add(a,w.text("altScreen")); w.add(a,w.text("viewAreas"));
     a=w.set(r,"displays",w.array());
     display(a,false); display(a,true);
     a=w.set(r,"hidDevices",w.array());
@@ -519,8 +517,8 @@ static void askMap(bool refresh=false) {
     Node *p=w.dict();
     w.set(p,"uuid",MapId); w.set(p,"url",url);
     const bool shown=command("showUI",p);
-    if(cluster::amap()) ihu_log(L"[map] compatible view area requested: %u",updateMapArea());
-    const bool key=(!refresh || !cluster::amap()) && wholePicture(MapId);
+    ihu_log(L"[map] view area requested: %u",updateMapArea());
+    const bool key=!refresh && wholePicture(MapId);
     wchar_t address[160]; unsigned n=0;
     for(;url[n] && n+1<sizeof address/sizeof *address;n++) address[n]=(wchar_t)url[n];
     address[n]=0;
@@ -973,13 +971,13 @@ static void step(unsigned ms) {
         // without discarding the live configuration or restarting the zoom.
         if(cluster::readActive(reconnect)) {
             mapAskSeen=mapRequest;
-            if(reconnect) ihu_log(L"[map] the new geometry or compatibility mode needs a new connection");
+            if(reconnect) ihu_log(L"[map] the new geometry needs a new connection");
             const bool newScene=oldView!=cluster::now[cluster::View];
-            const bool newSide=oldSide!=cluster::now[cluster::Side] && !cluster::amap() && cluster::now[cluster::View]!=cluster::MapOnly;
+            const bool newSide=oldSide!=cluster::now[cluster::Side] && cluster::now[cluster::View]!=cluster::MapOnly;
             if(newScene || newSide || oldEta!=cluster::now[cluster::Eta]) {
                 cluster::sceneChanged(newScene,t);
                 mapTries=0; mapAsked=0;
-                askMap(screen[1].count!=0);
+                askMap();
             }
         }
     }

@@ -41,7 +41,7 @@ of two displays:
 | | Size | |
 |---|---|---|
 | centre | 748 × 856 | with a touch screen |
-| driver display | 640 × 480 (or 720 × 540 / 800 × 600 / 960 × 720, scaled back), of which 464 × 380 are free of the gauges | `maps:/car/instrumentcluster…`; the address is built by `cluster::url()` and defaults to `maps:/car/instrumentcluster?showCompass=no&showETA=yes&showSpeedLimit=user` |
+| driver display | 960 × 720 by default (640 × 480 / 720 × 540 / 800 × 600 also available, scaled to 640 × 480) | `maps:/car/instrumentcluster…`; the default address is `maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no` |
 
 The address is built from the driver display settings (section 5). With the default address the phone chooses the driver display's content itself; Google Maps brings its own picture there, with its information.
 
@@ -69,13 +69,13 @@ The settings page has a **Driver display** tab, ported from upstream's `driver-d
 
 * what is shown: `Map + directions`, `Map only` or `Directions` — changes the path of the driver display address (`/car/instrumentcluster`, `/map` or `/instructioncard`);
 * where the directions go: `Auto`, `Left`, `Right` or `Top` — adds `maneuverLayout=leftAligned`, `rightAligned` or `topAligned` for `Map + directions` and `Directions`, and is not sent for `Map only` (which has no directions to place);
-* resolution: 640 × 480, 720 × 540, 800 × 600 or 960 × 720 — the phone draws more detail and the picture is scaled back to 640 × 480. The 960-pixel mode requests 30 frames per second;
+* resolution: 640 × 480, 720 × 540, 800 × 600 or 960 × 720 (default). The phone draws at 30 frames per second and the picture is scaled back to 640 × 480;
 * map zoom: −5 to +5. Initial steps start six seconds after the first map frame. Subsequent changes send the difference from the last transmitted level and are spaced 600 ms apart. The phone's navigation app decides whether to apply the commands;
 * arrival time: `showETA=yes` or `no`.
 
-The five bytes are kept in `data/map-view` on the radio. The older `nav-card-off` and `eta-off` flags are migrated when first read. While connected, the receiver reads the stored settings after the UI announces a successful write. A temporary read failure leaves the active settings in place. A change to resolution or the AMap compatibility mode takes effect on the next connection, when `/info` describes the new display. Zoom-only changes send relative steps without re-opening the map scene. The General tab shows a summary of the current choice, and **Reset to defaults** is at the bottom of the Driver display tab.
+Five setting bytes and a format marker are kept in `data/map-view` on the radio. The older five-byte settings migrate Auto and 640 × 480 to Top and 960 × 720, and the former AMap preset becomes Map + directions with its saved resolution. The format marker lets explicit Auto and 640 × 480 choices made with the new version survive a restart. The older `nav-card-off` and `eta-off` flags are also read. While connected, the receiver reads the stored settings after the UI announces a successful write. A temporary read failure leaves the active settings in place. A change to resolution takes effect on the next connection, when `/info` describes the new display. Zoom-only changes send relative steps without re-opening the map scene. The General tab shows a summary of the current choice, and **Reset to defaults** is at the bottom of the Driver display tab.
 
-The AMap compatibility option follows the display parameters documented by [VoCao WH/V75](https://github.com/317241647/VoCao-Carplay/blob/3ae7ff3/docs/cluster-map-and-cards.md). It requests the complete instrument cluster scene, a top-aligned navigation card and ETA by default. The preset chooses a 960 × 720 display at 165 × 124 mm and a safe rectangle of (252, 54, 456, 560), scaled into the existing driver plane. After the first map frame, the receiver re-asserts `showUI` and `updateViewArea` for the instrument UUID at most three times, 1.2 seconds apart. The navigation app still draws the map and cards. This configuration is a candidate for vehicle testing in CN.
+The instrument display follows the display parameters documented by [VoCao WH/V75](https://github.com/317241647/VoCao-Carplay/blob/3ae7ff3/docs/cluster-map-and-cards.md). The default is the complete instrument cluster scene, a top-aligned navigation card, ETA, and a 960 × 720 display at 165 × 124 mm with a safe rectangle of (252, 54, 456, 560), scaled into the existing driver plane. This description and proportional safe area apply to all map settings. After the first map frame, the receiver re-asserts `showUI` and `updateViewArea` for the instrument UUID at most three times, 1.2 seconds apart. The navigation app draws the map and cards. Vehicle verification in CN is pending.
 
 ## 6. The sound
 

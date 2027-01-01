@@ -36,9 +36,9 @@ finish
 # Over IPv4, as through the hotspot. One after the other: on this computer they would share the ports.
 run receiver-air "$T/receiver" air
 finish
-# The AMap layout and live zoom changes use a separate set of saved settings.
-mkdir -p "$T/amap"; cp -R "$T/data" "$T/amap/"; rm -f "$T/amap/data/stop"
-run phone-amap env CLUSTER_AMAP=1 "$P" tests/phone.py "$T/host" "$T/amap"
+# Migrating the old layout and changing live zoom use a separate set of saved settings.
+mkdir -p "$T/zoom"; cp -R "$T/data" "$T/zoom/"; rm -f "$T/zoom/data/stop"
+run phone-zoom env CLUSTER_ZOOM=1 "$P" tests/phone.py "$T/host" "$T/zoom"
 finish
 for scenario in four timeout geometry silent; do
     mkdir -p "$T/$scenario"; cp -R "$T/data" "$T/$scenario/"; rm -f "$T/$scenario/data/stop"

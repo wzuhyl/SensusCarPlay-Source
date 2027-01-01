@@ -56,7 +56,7 @@ int main(int,char **a) {
     session::begin(s,getenv("LIVE_TILE")!=0);
     shared::area->place=shared::Whole;
     bool moved=false;
-    const bool watchMap=getenv("CLUSTER_AMAP")!=0;
+    const bool watchMap=getenv("CLUSTER_ZOOM")!=0;
     std::string mapSettings=watchMap ? slurp(dir+"/map-view") : "";
     printf("port %u\n",session::port[0]); fflush(stdout);
     const unsigned begun=GetTickCount();
@@ -64,12 +64,12 @@ int main(int,char **a) {
         session::step(20);
         if(watchMap) {
             const std::string settings=slurp(dir+"/map-view");
-            if(settings.size()==cluster::Count && settings!=mapSettings) {
+            if((settings.size()==cluster::Count || settings.size()==cluster::Count+1) && settings!=mapSettings) {
                 mapSettings=settings;
                 __atomic_add_fetch(&shared::area->mapAsk,1u,__ATOMIC_RELEASE);
             }
         }
-        if(s.map && !moved) { shared::area->place=shared::Tile; moved=true; }
+        if(s.map && !moved && cluster::refreshes==cluster::Refreshes) { shared::area->place=shared::Tile; moved=true; }
         if(shared::area->confirmed && s.map) {
             // Grant the moves requested by the dock, like the app and the radio together.
             if(shared::area->expand) { puts("dock asks for full"); shared::area->expand=0; shared::area->place=shared::Whole; }

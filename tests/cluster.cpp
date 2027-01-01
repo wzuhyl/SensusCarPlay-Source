@@ -7,6 +7,7 @@ HANDLE CreateFileW(const wchar_t *n,DWORD,DWORD,void*,DWORD how,DWORD,HANDLE) { 
 BOOL ReadFile(HANDLE,void *p,DWORD n,DWORD *g,void*) { auto &d=disk[at]; *g=n<d.size()?n:(DWORD)d.size(); memcpy(p,d.data(),*g); return 1; } BOOL WriteFile(HANDLE,const void *p,DWORD n,DWORD *g,void*) { disk[at].append((const char*)p,n); *g=n; return 1; }
 BOOL CloseHandle(HANDLE) { return 1; } BOOL FlushFileBuffers(HANDLE) { return 1; }
 using namespace cluster;
+static bool defaults() { return !memcmp(now,Usual,Count); }
 static std::string sent(unsigned from,unsigned ms) {
     std::string s;
     for(unsigned i=0;i<ms;i+=20) if(const unsigned action=due(1,from+i)) {
@@ -16,45 +17,48 @@ static std::string sent(unsigned from,unsigned ms) {
     return s;
 }
 int main() {
-    const std::string first="maps:/car/instrumentcluster?showCompass=no&showETA=yes&showSpeedLimit=user";
+    const std::string first="maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no";
     assert(!set(Zoom,1)); home=L"\\a\\"; read();
-    // Nothing chosen: all as before there was a choice
-    assert(usual() && url()==first && width()==640 && of(480)==480 && of(88)==88 && of(110)==110 && of(83)==83);
-    restart(); assert(sent(100,20000)=="");
-    assert(set(Side,3) && url()==first+"&maneuverLayout=topAligned" && set(Eta,0) && set(View,1) && std::string(url())=="maps:/car/instrumentcluster/map?showCompass=no&showETA=no&showSpeedLimit=user");
-    assert(set(View,2) && std::string(url())=="maps:/car/instrumentcluster/instructioncard?showCompass=no&showETA=no&showSpeedLimit=user&maneuverLayout=topAligned");
-    assert(!set(View,4) && !set(Size,4) && !set(Zoom,11) && !set(Count,0) && now[View]==2);
+    // The standard instrument profile uses the documented full scene and 960 x 720 safe rectangle.
+    assert(defaults() && url()==first && width()==960 && of(480)==720 && of(110)==165 && physicalHeight()==124);
+    const auto safe=safeArea(); assert(safe.x==252 && safe.y==54 && safe.w==456 && safe.h==560);
+    restart(); assert(sent(100,20000)=="1@0 1@1200 1@2400 ");
+    assert(set(Side,3) && url()==first && set(Eta,0) && set(View,1) && std::string(url())=="maps:/car/instrumentcluster/map?showETA=no&showSpeedLimit=no");
+    assert(set(View,2) && std::string(url())=="maps:/car/instrumentcluster/instructioncard?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no");
+    assert(!set(View,3) && !set(Size,4) && !set(Zoom,11) && !set(Count,0) && now[View]==2);
     assert(set(Size,2) && width()==800 && of(480)==600 && of(110)==138 && of(83)==104 && of(88)+of(464)<=800 && of(42)+of(370)<=600 && set(Size,1) && width()==720 && of(480)==540);
     // Kept; what cannot be written is not taken; a spoilt file counts as none
-    now[View]=0; read(); assert(now[View]==2 && now[Side]==3 && now[Size]==1 && !usual());
+    now[View]=0; read(); assert(now[View]==2 && now[Side]==3 && now[Size]==1 && !defaults());
     full=true; assert(!set(View,0) && now[View]==2); full=false;
-    for(const char *bad:{"","A","ZZZZZ","\1\2\3\4\5"}) { disk[L"\\a\\data\\map-view"]=bad; read(); assert(usual()); }
+    for(const char *bad:{"","A","ZZZZZ","\1\2\3\4\5","ADBDFA"}) { disk[L"\\a\\data\\map-view"]=bad; read(); assert(defaults()); }
+    // Both the 1.0.34 settings and the former compatibility preset are migrated.
+    disk[L"\\a\\data\\map-view"]="AABAF"; read(); assert(defaults());
+    disk[L"\\a\\data\\map-view"]="BBACT"; read(); assert(now[View]==MapOnly && now[Side]==1 && now[Eta]==0 && width()==800 && now[Zoom]==Middle);
+    disk[L"\\a\\data\\map-view"]="DABAH"; read(); assert(now[View]==MapWithDirections && now[Side]==Top && width()==640 && now[Zoom]==7);
+    // Explicit Auto and 640 x 480 choices saved by this version survive a restart.
+    assert(set(Side,0) && set(Size,0)); read(); assert(now[Side]==0 && width()==640 && disk[L"\\a\\data\\map-view"]=="AABAH2");
+    disk[L"\\a\\data\\map-view"]="AABAF"; read(); assert(defaults());
     // The zoom: nothing before the first picture, then slowly, again in the next session, also when the clock of the radio starts over
-    assert(set(Zoom,3)); restart(); assert(!due(0,5) && sent(100,20000)=="1@0 3@6000 3@6600 "); assert(sent(30000,5000)=="");
+    assert(set(Zoom,3)); restart(); assert(!due(0,5) && sent(100,20000)=="1@0 1@1200 1@2400 3@6000 3@6600 "); assert(sent(30000,5000)=="");
     // Changing the target while connected sends just the difference; returning to the middle reverses the old steps.
     assert(set(Zoom,4) && sent(36000,2000)=="2@0 ");
     assert(set(Zoom,5) && sent(38000,2000)=="2@0 ");
-    assert(set(Zoom,7)); restart(); assert(sent(0xfffff000u,20000)=="1@0 2@6000 2@6600 ");
+    assert(set(Zoom,7)); restart(); assert(sent(0xfffff000u,20000)=="1@0 1@1200 1@2400 2@6000 2@6600 ");
     assert(set(Zoom,8)); assert(due(1,30000)==Nearer); zoomResult(Nearer,false);
     assert(zoomSent==7 && due(1,30599)==Idle && due(1,30600)==Nearer); zoomResult(Nearer,true);
     assert(zoomSent==8 && due(1,31200)==Idle);
-    // The AMap preset uses the documented full scene and an exact 960 x 720 safe rectangle.
-    assert(set(View,AMap) && amap() && width()==960 && of(480)==720 && of(110)==165 && physicalHeight()==124);
-    const std::string amapUrl="maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no";
-    const auto safe=safeArea(); assert(safe.x==252 && safe.y==54 && safe.w==456 && safe.h==560);
-    assert(url()==amapUrl && now[Eta]==1 && now[Zoom]==Middle);
-    assert(set(Side,1) && url()==amapUrl && set(Eta,0) && std::string(url()).find("showETA=no")!=std::string::npos);
-    assert(set(Eta,1) && set(Zoom,7)); restart();
+    assert(set(Side,1) && std::string(url()).find("maneuverLayout=leftAligned")!=std::string::npos);
+    assert(set(Side,Top) && set(Eta,1) && set(Zoom,7)); restart();
     assert(sent(100,12000)=="1@0 1@1200 1@2400 2@6000 2@6600 ");
     // A pending geometry change doesn't change the negotiated display; the zoom can still be adjusted.
-    disk[L"\\a\\data\\map-view"]="DABCF";
+    disk[L"\\a\\data\\map-view"]="ADBCF2";
     bool reconnect=false;
     assert(readActive(reconnect) && reconnect && width()==960 && now[Zoom]==Middle && sent(13000,3000)=="3@0 3@600 ");
-    disk[L"\\a\\data\\map-view"]="AABAF";
-    assert(readActive(reconnect) && reconnect && amap() && width()==960);
+    disk[L"\\a\\data\\map-view"]="BDBAF2";
+    assert(readActive(reconnect) && reconnect && now[View]==MapOnly && width()==960);
     disk[L"\\a\\data\\map-view"]="";
-    assert(!readActive(reconnect) && amap() && width()==960);
-    disk[L"\\a\\data\\map-view"]="AABAF"; read();
-    assert(!amap() && usual() && width()==640);
+    assert(!readActive(reconnect) && now[View]==MapOnly && width()==960);
+    disk[L"\\a\\data\\map-view"]="ADBAF2"; read();
+    assert(now[View]==MapWithDirections && width()==640);
     puts("OK");
 }
