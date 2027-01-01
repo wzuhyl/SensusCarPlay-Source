@@ -7,11 +7,14 @@
 namespace dim {
 using U=unsigned;
 using hw::motion; using hw::Motion;
-enum : U { W=640, H=480, Quiet=3000 };
+enum : U { W=640, H=480, Quiet=session::MapIdle+session::MapProbeWait+500 };
 struct Surface { int w,h,zero; U shown,back,more[11]; };
 struct Window { int w,h; U first,second; int spare[8]; };       // EGL keeps its address
 static Window window;
 static volatile U finished,drawn,code;
+enum : U { RepairPending=11, ForeignPlane=12 };
+static hw::Counter presented,presentedEpoch;             // only newly presented picture data, even in the shared EGL path
+static void newPicture(U epoch) { presentedEpoch.put(epoch); presented.put(presented.get()+1); }
 
 // The phone draws for this very size. Read from photos of a V90: the gauges cover the
 // sides, so everything between 88 and 552 is seen, from line 34 to 414, right
@@ -165,6 +168,7 @@ static U draw() {
                 else if(++steady>=30) { steady=0; if(wait<most) ++wait; else if(most<12 && frames%600<30) ++most; }
                 if(fresh) motion.ready.put(Motion::Empty);
                 if(!ok) { code=9; break; }
+                if(fresh) newPicture(epoch);
                 if(!on) ihu_log(L"[dim] map %u x %u on the driver display, GL error %u",width,height,glError());
                 on=true;
                 ++frames; drawn=drawn+1;
@@ -209,22 +213,34 @@ static bool drawOwn() {
         if(motion.epoch!=epoch) { motion.ready.put(Motion::Empty); continue; }
         good=plane::draw(motion.pixels,motion.vw,motion.vh,Top,Lines);
         motion.ready.put(Motion::Empty);
-        if(good) { shownEpoch=epoch; ++drawn; own=1; }
+        if(good) { shownEpoch=epoch; ++drawn; own=1; newPicture(epoch); }
     }
     motion.takes.put(0);
     own=good;
-    for(int i=0;i<20 && !plane::close();i++) Sleep(100);
+    // The driver may keep reading a private pixmap after an unsuccessful
+    // restore. Never return from this worker while its addresses are live.
+    for(unsigned i=0;!plane::close();i++) {
+        if(!i) ihu_log(L"[dim] restoring original driver display; keeping the private buffers alive");
+        if(i==20) { code=RepairPending; ihu_log(L"[dim] waiting for the driver to restore its original addresses"); }
+        Sleep(i<20 ? 100 : 500);
+    }
+    if(code==RepairPending) code=0;
     return good;
 }
 static DWORD run(void*) {
     ihu_log(L"[dim] starts");
     auto set=(BOOL(*)(HANDLE,int))GetProcAddressW(LoadLibraryW(L"coredll.dll"),L"CeSetThreadPriority");
     if(set) set((HANDLE)(size_t)0x41,245);                // 0x41: this thread
-    if(!drawOwn() && !plane::ours && !finished) {
-        ihu_log(L"[dim] not in memory of our own: together with the navigation, as before");
-        // A beat that is missed belongs to the other map.
-        if(set) set((HANDLE)(size_t)0x41,230);
-        code=draw();
+    if(plane::recoveryPending) code=RepairPending;
+    else if(!drawOwn() && !plane::ours && !finished) {
+        if(plane::recoveryPending || plane::foreignPlane || plane::stop) {
+            code=plane::recoveryPending ? RepairPending : ForeignPlane;
+        } else {
+            ihu_log(L"[dim] not in memory of our own: together with the navigation, as before");
+            // A beat that is missed belongs to the other map.
+            if(set) set((HANDLE)(size_t)0x41,230);
+            code=draw();
+        }
     }
     ihu_log(L"[dim] end, code %u, frames %u",code,drawn);
     motion.takes.put(0);

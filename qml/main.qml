@@ -173,10 +173,12 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
     signal probe(int what)
     property bool over: running>1
     property string receiverBusyText: "另一个 CarPlay 接收器正在运行。请先关闭它的连接及随车启动，再重新连接。"
-    property string guide: running===2 && problem===6 ? receiverBusyText : running===4 ? "接收器没有启动。" :
+    property bool restoringResources: running===1 && step===7
+    property string restoreText: problem===7 ? "原车资源仍在恢复，请勿再次连接。若持续未恢复，请停车重启车机。" : "正在归还原车仪表、音频及连接资源，请稍候。"
+    property string guide: restoringResources ? restoreText : running===2 && problem===6 ? receiverBusyText : running===4 ? "接收器没有启动。" :
         running===3 ? "接收器意外停止了，请将日志保存到 U 盘。" :
         running===2 ? (problem ? "接收器无法启动。" : live ? "已断开。" : joined ? "iPhone 已加入，但没有完成连接。" : phone ? "已找到 iPhone，但没有连接上。" : "车机没有看到 iPhone。")+(exported===1 ? " 日志已保存到 U 盘。" : " 可将日志保存到 U 盘。") :
-        running===1 ? (saving ? "正在保存日志和分析文件，请勿拔出 U 盘。" : step<2 ? "正在准备接收器，请先不要插上 iPhone。" :
+        running===1 ? (saving ? "正在保存日志，请勿拔出 U 盘。" : step<2 ? "正在准备接收器，请先不要插上 iPhone。" :
                        now ? (mainError ? "iPhone 已连接，但中控画面不工作，请停止并保存日志。" : "iPhone 已连接。") :
                        live ? "iPhone 已断开，请重新插线或停止接收器。" :
                        joined ? "iPhone 正在连接，请解锁并允许 CarPlay。" :
@@ -195,7 +197,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
         row("Apple 认证", chip>0 && chip<65536, chip>=65536, "已签名", "芯片未签名"),
         row("声音", sounded, false, soundKind===1 ? "音乐" : soundKind===2 ? "语音" : "已收到", ""),
         row("中控画面", mainPictures && !mainError, mainError, mainWidth+" × "+mainHeight+"   •   "+mainPictures, "错误 "+mainError),
-        row("仪表地图", mapDrawn && !mapDecoder && !mapDisplay, mapDecoder || mapDisplay, "已绘制   •   "+mapDrawn, mapDisplay ? "显示错误 "+mapDisplay : "解码错误 "+(mapDecoder&65535))
+        row("仪表地图", mapDrawn && !mapDecoder && !mapDisplay, mapDecoder || mapDisplay, "已绘制   •   "+mapDrawn, mapDisplay===11 ? "仪表图层待恢复" : mapDisplay===12 ? "仪表图层不可用" : mapDisplay===13 ? "画面已失效" : mapDisplay ? "显示错误 "+mapDisplay : "解码错误 "+(mapDecoder&65535))
     ]
     property string libraryButtonText: libraries===1 ? "正在复制屏幕程序…" + (root.libraryCount ? " " + root.libraryDone + " / " + root.libraryCount : "") : libraries===2 ? "已保存 "+libraryKept+" / "+libraryCount+" 个文件" : libraries===3 ? "未找到 U 盘（再点一次重试）" : libraries===4 ? "复制失败（再点一次重试）" : !stickReady ? "未检测到 U 盘" : "复制屏幕程序到 U 盘"
     property string autoNoteText: autoFailed===2 ? "它自己关掉了：最近两次随车启动时应用都没有打开。你可以再次开启。" :
@@ -204,17 +206,17 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
         "已关闭。实验性功能：开启后，插上 iPhone 时会自动打开全屏。"
     // ------- 普通用户界面（简洁版） -------
     property bool homeError: running===3 || running===4 || (running===2 && problem!==0)
-    property bool disconnected: running===1 && !now && !saving && session>0
-    property string homeChip: blue===1 ? "无线测试" :
+    property bool disconnected: running===1 && !now && !saving && !restoringResources && session>0
+    property string homeChip: restoringResources ? "停止中" : blue===1 ? "无线测试" :
         running===1 ? (now ? "已连接" : saving ? "保存中" : session>0 ? "等待重连" : "连接中") :
         running===2 ? (problem ? "未启动" : "已断开") :
         homeError ? "异常" : "未连接"
-    property string homeDot: homeError ? "#FF453A" : (running===1 && blue!==1) ? (now || session===0 ? "#30D158" : "#FFD60A") : "#FFD60A"
-    property string homeTitle: appHome ? (running===1 ? (saving ? "正在保存日志" : now ? "CarPlay 正在运行" : session>0 ? "已断开" : "正在连接 iPhone") : (running===2 || running===3 || running===4) ? "已断开" : "VoCarplay") : blue===1 ? "无线测试中" :
+    property string homeDot: homeError || (restoringResources && problem===7) ? "#FF453A" : (running===1 && blue!==1) ? (now || session===0 ? "#30D158" : "#FFD60A") : "#FFD60A"
+    property string homeTitle: restoringResources ? "正在恢复原车资源" : appHome ? (running===1 ? (saving ? "正在保存日志" : now ? "CarPlay 正在运行" : session>0 ? "已断开" : "正在连接 iPhone") : (running===2 || running===3 || running===4) ? "已断开" : "VoCarplay") : blue===1 ? "无线测试中" :
         running===1 ? (saving ? "正在保存日志" : now ? "CarPlay 已连接" : step<2 ? "正在准备" : session>0 ? "已断开" : "正在连接 iPhone") :
         running===2 ? (problem ? "无法启动" : "已断开") :
         homeError ? "连接异常" : "未连接"
-    property string homeDesc: running===2 && problem===6 ? receiverBusyText : appHome ? (running===1 ? (saving ? "请勿拔出 U 盘，完成后会自动提示。" : now ? "点下方按钮回到 CarPlay，或进入设置调整仪表显示与声音输出。" : session>0 ? "数据线已断开。重新插好并解锁 iPhone 会自动恢复；也可以点下方按钮重新连接。" : "请解锁 iPhone，并允许 CarPlay 连接。") : "点下方按钮重新连接 CarPlay，或进入设置调整仪表显示与声音输出。") : blue===1 ? (blueStep===2 ? "请在 iPhone 上关闭再打开蓝牙；若一分钟内没有反应，请在 iPhone 上删除这台车后重新配对。" :
+    property string homeDesc: restoringResources ? restoreText : running===2 && problem===6 ? receiverBusyText : appHome ? (running===1 ? (saving ? "请勿拔出 U 盘，完成后会自动提示。" : now ? "点下方按钮回到 CarPlay，或进入设置调整仪表显示与声音输出。" : session>0 ? "数据线已断开。重新插好并解锁 iPhone 会自动恢复；也可以点下方按钮重新连接。" : "请解锁 iPhone，并允许 CarPlay 连接。") : "点下方按钮重新连接 CarPlay，或进入设置调整仪表显示与声音输出。") : blue===1 ? (blueStep===2 ? "请在 iPhone 上关闭再打开蓝牙；若一分钟内没有反应，请在 iPhone 上删除这台车后重新配对。" :
             blueStep<2 ? "请稍候，正在启动无线测试。" : blueStep<7 ? "iPhone 正在与车机通信，请稍候。" :
             blueStep===7 ? "请打开车机的 Wi-Fi 热点设置并开启热点。" :
             far>=4 ? "iPhone 已同意连接，请解锁并稍候。" : far>=2 ? "已在热点上找到 iPhone，正在请求连接。" : "请确认 iPhone 已连接到车机热点，然后等待。") :
@@ -224,7 +226,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
             (live || session>0) ? "连接已断开。重新插好数据线，再点下方按钮连接。" : "已断开。插好数据线后，点下方按钮连接。") :
         homeError ? "连接意外停止，请点下方按钮重试；若仍不行，请在工程模式保存日志。" :
         "用数据线连接 iPhone，然后点下方按钮开始。"
-    property string homeButtonText: appHome ? (running===1 && now ? "返回 CarPlay" : disconnected ? "重新连接" : running===1 ? "断开连接" : (running===2 || running===3 || running===4) ? "重新连接" : "连接 CarPlay") : blue===1 ? "改用有线连接" : disconnected ? "重新连接" : running===1 ? "断开连接" : (running===2 || running===3 || running===4) ? "重新连接" : "连接 CarPlay"
+    property string homeButtonText: restoringResources ? "正在停止" : appHome ? (running===1 && now ? "返回 CarPlay" : disconnected ? "重新连接" : running===1 ? "断开连接" : (running===2 || running===3 || running===4) ? "重新连接" : "连接 CarPlay") : blue===1 ? "改用有线连接" : disconnected ? "重新连接" : running===1 ? "断开连接" : (running===2 || running===3 || running===4) ? "重新连接" : "连接 CarPlay"
     property bool homeButtonQuiet: blue!==1 && running===1 && !(appHome && now) && !disconnected
     property string saveText: exported===1 ? "日志已保存" : exported===3 ? "日志保存失败（点此重试）" : (stickReady ? "保存日志(U盘/手机)" : "未检测到存储")
     // 车况文字：单位由车辆给出。平均油耗与瞬时油耗从 AppSettingLib（APS_UserDataSetting）读取，已是 0.1
@@ -281,10 +283,10 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
     property string carTyreText: carTyres ? (carList(carTyres, carTyreNames) + "轮胎压力需检查") : "正常"
     // 磁贴卡片上的状态文字
     property bool tileBad: blue===3 || running===3 || running===4 || (blue!==1 && running===2 && problem!==0)
-    property string tileStatus: blue===1 ? "无线测试中" :
+    property string tileStatus: restoringResources ? "正在恢复原车资源" : blue===1 ? "无线测试中" :
         running===1 ? (now ? "CarPlay 已连接" : saving ? "正在保存日志" : session>0 ? "已断开" : "正在连接") :
         running===2 ? (live ? "已断开" : "未连接") : running===3 || running===4 ? "接收器异常" : "未连接"
-    property string tileDesc: blue===1 ? "正在测试无线 CarPlay，打开全屏可停止测试或改用有线连接。" :
+    property string tileDesc: restoringResources ? restoreText : blue===1 ? "正在测试无线 CarPlay，打开全屏可停止测试或改用有线连接。" :
         running===1 ? (now ? (appHome || showSettings ? "应用界面需全屏打开，点下方按钮继续。" : "CarPlay 正在运行，点下方按钮回到全屏。") : saving ? "正在把日志保存到 U 盘，请勿拔出。" : session>0 ? "数据线已断开，重新插好 iPhone 会自动恢复；也可点下方按钮打开全屏。" : "正在连接 iPhone，请解锁并允许 CarPlay。") :
         running===2 ? "重新插好数据线，点下方按钮打开全屏重新连接。" :
         running===3 || running===4 ? "连接异常，点下方按钮打开全屏重试或保存日志。" :
@@ -459,7 +461,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                     text: homeButtonText
                 }
                 MouseArea {
-                    id: homeTap; anchors.fill: parent; enabled: libraries !== 1
+                    id: homeTap; anchors.fill: parent; enabled: libraries !== 1 && !restoringResources
                     onClicked: {
                         if(root.appHome && running===1 && now) root.probe(18);
                         else if(blue===1) root.probe(1);
@@ -1095,7 +1097,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                             }
                             MouseArea {
                                 id: tap; anchors.fill: parent
-                                enabled: index===0 ? true : index===1 ? libraries!==1 : index===3 ? running!==1 || blue===1 : index===2 ? blue!==1 && running!==1 : running!==1 || step>1
+                                enabled: index===0 ? !restoringResources : index===1 ? libraries!==1 : index===3 ? !restoringResources && (running!==1 || blue===1) : index===2 ? blue!==1 && running!==1 : running!==1 || step>1
                                 onClicked: {
                                     if(index===3) root.probe(5);
                                     else if(index!==2) root.probe(index ? 2 : blue===1 ? 1 : running===1 ? 3 : 1);

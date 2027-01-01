@@ -5,6 +5,7 @@ static unsigned begun;
 #define ihu_log(text,...) ihu_log(L"%u " text,GetTickCount()-begun,##__VA_ARGS__)
 #include "shared.h"
 #include "runlock.h"
+#include "worker.h"
 #include "bluetooth.h"
 #include "hotspot.h"
 #include "source.h"
@@ -51,7 +52,7 @@ extern "C" int ihu_main(void) {
     if(!air.known) { ihu_log(L"[bluetooth] the receiver is not there"); shared::area->stop=1; __atomic_store_n(&b.done,1u,__ATOMIC_RELEASE); live::finish(); return 3; }
     HANDLE side=CreateThread(0,0,hotspot::run,0,0,0);
     unsigned lookAt=0,begunSeen=0,upSeen=0,told=0;
-    blue::run([&]{ return b.stop!=0 || status.step==check::StepDone; },[&]{
+    blue::run([&]{ return b.stop!=0 || shared::area->stop || status.step==check::StepStopping || status.step==check::StepDone; },[&]{
         b.step=blue::best; b.error=blue::code; b.tries=blue::tries_; b.hotspot=hotspot::state(); b.devices=hotspot::devices; b.beat=GetTickCount()-begun+1;
         if(!told && blue::best>=blue::Trusted) { told=1; traces::tell(L"a phone is there"); }
         if(lookAt && (int)(GetTickCount()-lookAt)<1000) return;
@@ -70,13 +71,13 @@ extern "C" int ihu_main(void) {
         return true;
     },[&]{ return status.now ? 2 : status.joined ? 1 : 0; });
     traces::tell(L"at the end");
+    shared::area->stop=1;                                 // no more phone to wait for
     if(side) {
-        hotspot::restore=1;                               // put the car's Wi-Fi back if the test switched it on
-        for(int i=0;i<40 && hotspot::restore;i++) Sleep(100);
-        hotspot::over=1;
-        WaitForSingleObject(side,3000); CloseHandle(side);
+        __atomic_store_n(&hotspot::restore,1u,__ATOMIC_RELEASE);
+        // Keep the Bluetooth interlocks until the Wi-Fi is confirmed restored
+        // and all outstanding radio calls have returned.
+        worker::join(side,L"hotspot",[](bool){ shared::area->blue.beat=GetTickCount()-begun+1; });
     } else hotspot::over=1;
-    shared::area->stop=1;                                 // the receiver has nobody to wait for now
     b.step=blue::best; b.error=blue::code;
     __atomic_store_n(&b.done,1u,__ATOMIC_RELEASE);
     names::run();                                         // last, for the report: see names.h

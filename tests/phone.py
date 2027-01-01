@@ -143,6 +143,9 @@ if zoom:
 try: os.remove(work+'/data/radio-tile')
 except FileNotFoundError: pass
 prog = subprocess.Popen([host, work+'/data', '60'], stdout=subprocess.PIPE, text=True)
+map_stop = threading.Event()
+map_thread = None
+map_error = []
 try:
     port = 0
     while not port:
@@ -271,7 +274,23 @@ try:
     keys = [x['hidReport'] for x in said if x['type'] == 'hidSendReport' and x['uuid'] == '2a2a2a2c']; assert keys == [b'\3', b'\0', b'\4', b'\0', b'\5', b'\0'], keys
     m = l.ask('SETUP', '/1', {'streams': [{'type': 111, 'streamConnectionID': 7}, {'type': 100, 'audioType': 'media', 'audioFormat': 0x800, 'streamConnectionID': 9}, {'type': 130}]})['streams']
     assert [x['type'] for x in m] == [111, 100] and m[1]['streamConnectionID'] == 9
-    s2, n2, _ = stream(m[0]['dataPort'], z, 7, map_size, spoil=True)
+    s2, map_frames, send_map = stream(m[0]['dataPort'], z, 7, map_size, spoil=True)
+    n2 = map_frames
+    # The other scenarios exercise themes, zoom, layouts and audio for many
+    # seconds. A connected navigation app continues sending valid pictures
+    # during these pauses. Keep their map stream alive independently of the
+    # main/control traffic; the isolated watchdog tests exercise a stalled map.
+    s2.settimeout(2)
+    def map_stream():
+        global n2
+        try:
+            while not map_stop.wait(1):
+                send_map()
+                n2 += map_frames
+        except OSError as error:
+            map_error.append(error)
+    map_thread = threading.Thread(target=map_stream, daemon=True)
+    map_thread.start()
     def next_map_command(status=200):
         head, headers, body = e.message()
         assert head == 'POST /command RTSP/1.0'
@@ -408,6 +427,8 @@ try:
     l.ask('POST', '/command', {'type': 'modesChanged', 'params': {'resources': [{'resourceID': 1, 'entity': 1}, {'resourceID': 2, 'entity': 2, 'permanentEntity': 1}]}})
     l.ask('POST', '/command', {'type': 'duckAudio', 'params': {'durationMs': 250, 'volume': -14.5}}); l.ask('POST', '/command', {'type': 'unduckAudio', 'params': {'durationMs': 250}}); l.ask('POST', '/command', {'type': 'duckAudio', 'params': {'durationMs': -3, 'volume': -900}}); l.ask('POST', '/command', {'type': 'duckAudio'})
     l.ask('POST', '/command', {'type': 'modesChanged', 'params': {'long': 'y'*40000}}); l.ask('TEARDOWN', '/1', {'streams': [{'type': 100}]}); assert l.ask('POST', '/feedback') == b''
+    map_stop.set(); map_thread.join(timeout=3)
+    assert not map_thread.is_alive() and not map_error, map_error
     if recovery:
         def closed(line):
             line.s.settimeout(3)
@@ -449,8 +470,11 @@ try:
     # Somebody without the key gets nothing and stops nobody.
     b = Line(port); b.ask('GET', '/info'); b.s.close()
 finally:
+    map_stop.set()
+    if map_thread is not None: map_thread.join(timeout=3)
     time.sleep(.2); open(work+'/data/stop', 'w').close(); out = prog.communicate(timeout=20)[0]; print(out)
 assert prog.returncode == 0
+assert '[map] checking the instrument stream for a fresh picture' not in out, out
 for x in ('by -14 dB (1: not said) within 250 ms', 'by -144 dB (1: not said) within 0 ms', 'by 1 dB (1: not said) within 0 ms'): assert x in out, x
 if tile:
     assert out.count("dock asks for full") == out.count("dock asks for Home") == 1

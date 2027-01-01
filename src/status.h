@@ -3,11 +3,12 @@
 // receiver goes on.
 namespace check {
 enum : unsigned { Magic=0x36504353 };
-enum Step { StepStart=1, StepWait, StepPhone, StepJoined, StepLive, StepDone };
-enum Problem : unsigned { OtherReceiver=6 };
+enum Step { StepStart=1, StepWait, StepPhone, StepJoined, StepLive, StepDone, StepStopping };
+enum Problem : unsigned { OtherReceiver=6, CleanupPending=7 };
+enum : unsigned { StaleMap=13 };
 struct Status {
     unsigned magic,run,ms,step,
-        problem,            // 1 no sockets, 2 no random numbers, 3 no door, 4 no Bonjour, 5 shared memory, 6 other receiver
+        problem,            // 1 no sockets, 2 no random numbers, 3 no door, 4 no Bonjour, 5 shared memory, 6 other receiver, 7 waiting for resource release
         wall,               // the firewall: 1 all rules in force, otherwise the error
         shown,              // our receiver in Bonjour: 1 yes, otherwise the error
         phone,asked,        // the phone was found; its HTTP answer to our call

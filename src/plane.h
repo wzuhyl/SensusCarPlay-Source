@@ -34,7 +34,8 @@ static Object window[2] __attribute__((aligned(64)));
 static bool built[2],viewed[2],full[2];
 static void *piece[2]; static Byte *mem[2]; static U phys[2],cars[2];
 static volatile int ours,changing,stop;                   // the display may be reading our memory; between the last look and the write; nothing more goes on it
-static bool open_,marked;
+static bool open_,marked,blanked;
+static bool recoveryPending,foreignPlane;               // no drawing with unresolved or foreign display addresses
 static U next,frames,taken,lastAt,shownAt;
 
 // ---- notes on the disk
@@ -56,7 +57,7 @@ static bool keep(const wchar_t *what,const void *from,U n) {
     CloseHandle(h);
     return ok;
 }
-static void forget(const wchar_t *what) { wchar_t w[340]; name(w,what); DeleteFileW(w); }
+static bool forget(const wchar_t *what) { wchar_t w[340]; name(w,what); return DeleteFileW(w)!=0; }
 // How many starts in a row have ended before the map had settled, as a digit. One may be the car that was switched off
 static void mark(bool on,Byte n='1') { if(on==marked) return; marked=on; if(on) keep(L"plane.try",&n,1); else forget(L"plane.try"); }
 
@@ -108,7 +109,12 @@ static bool carsOwn(U &a,U &b,bool show) {
     f.end(s.body);
     return ok;
 }
-static bool isOurs(U a) { return a && (a==phys[0] || a==phys[1]); }
+static bool belongs(U a,const U (&pair)[2]) { return a && (a==pair[0] || a==pair[1]); }
+static bool isOurs(U a) { return belongs(a,phys); }
+static bool stockPair(U a,U b) {
+    U stock[2]={};
+    return carsOwn(stock[0],stock[1],false) && a==stock[0] && b==stock[1];
+}
 static bool writable(const Byte *p) {
     Region m={};
     if(!p || ((size_t)p&3) || !f.query(p,&m,sizeof m)) return false;
@@ -118,42 +124,81 @@ static bool writable(const Byte *p) {
 }
 
 // ---- what is left behind if the program dies
+// Restore the stock pair only when each register is either already stock or
+// still points to a buffer we own. Never overwrite a third party's address.
+// A driver success code alone is insufficient proof that the addresses changed.
+static bool restored(const U (&owned)[2],bool &changed) {
+    U before[2]={},stock[2]={},after[2]={};
+    if(!get(First,before[0]) || !get(Second,before[1])) return false;
+    const bool first=belongs(before[0],owned),second=belongs(before[1],owned);
+    if(!first && !second) {
+        if(!stockPair(before[0],before[1])) foreignPlane=true;
+        return true;                                   // our buffers can be released, but a foreign plane cannot be used
+    }
+    if(!carsOwn(stock[0],stock[1],false) ||
+       (!first && before[0]!=stock[0]) || (!second && before[1]!=stock[1]) ||
+       belongs(stock[0],owned) || belongs(stock[1],owned)) return false;
+    if(!get(First,after[0]) || !get(Second,after[1]) || after[0]!=before[0] || after[1]!=before[1]) return false;
+    if(!both(stock[0],stock[1])) return false;
+    changed=true;
+    return get(First,after[0]) && get(Second,after[1]) && after[0]==stock[0] && after[1]==stock[1];
+}
+
 static void crash() {                                     // on any thread
     U a=0,b=0;
     stop=1; __sync_synchronize();
     for(int i=0;i<50 && changing;i++) Sleep(2);           // not for ever: the crash may be in there
     if(!ours || !driver) return;
     const bool known=get(First,a) && get(Second,b);
-    if(!known || isOurs(a) || isOurs(b)) both(cars[0],cars[1]);
+    if(known && (isOurs(a) || isOurs(b)) && (isOurs(a) || a==cars[0]) && (isOurs(b) || b==cars[1]))
+        both(cars[0],cars[1]);
 }
 static LONG onCrash(void **p) { if(fault::fatal(p)) crash(); return 0; }       // the search goes on
-static void repair() {
-    U was[2]={},now[2]={},a=0,b=0; Byte count=0;
-    if(!there(L"plane.own")) return;
+static bool repair() {
+    U was[2]={},now[2]={}; Byte count=0;
+    if(!there(L"plane.own")) return true;
     there(L"plane.fix",&count,1);
-    if(count>=2) { ihu_log(L"[plane] putting the car's map back has ended the program twice: it is left alone. A restart of the radio does it"); forget(L"plane.own"); forget(L"plane.fix"); return; }
-    ++count; keep(L"plane.fix",&count,1);
-    bool done=!there(L"plane.own",was,sizeof was);        // shorter: it ended before anything was changed
-    if(!done && lookUp() && openDriver() && carsOwn(a,b,false) && get(First,now[0]) && get(Second,now[1])) {
-        const bool left=(now[0]==was[0] || now[0]==was[1]) && (now[1]==was[0] || now[1]==was[1]) && !(now[0]==a && now[1]==b);
-        done=!left || both(a,b);
-        ihu_log(L"[plane] the last run ended with its map on the driver display; the car's own is back: %u, by us: %u",done,left);
+    if(count>=2) {
+        // Two crashes during repair: keep the evidence and do not try either
+        // rendering path again until the driver explicitly resets the data.
+        ihu_log(L"[plane] two interrupted repairs: retained plane.own; restart the radio, then clear data before another attempt");
+        return false;
     }
-    if(done) forget(L"plane.own"); else ihu_log(L"[plane] the last run ended with its map on the driver display, and it cannot be looked at");
+    ++count;
+    if(!keep(L"plane.fix",&count,1)) { ihu_log(L"[plane] cannot record a recovery attempt"); return false; }
+    const bool valid=there(L"plane.own",was,sizeof was) && apart(was[0],was[1]);
+    bool done=false,changed=false;
+    if(lookUp() && openDriver()) {
+        if(valid) done=restored(was,changed);
+        // A partial file can only precede a switch, but verify the stock pair
+        // before discarding it. It might also be a damaged older marker.
+        else done=get(First,now[0]) && get(Second,now[1]) && stockPair(now[0],now[1]);
+    }
+    if(done) done=forget(L"plane.own") || !there(L"plane.own");
+    ihu_log(L"[plane] previous display addresses are released: %u, restored by us: %u",done,changed);
+    // An orderly failure is retryable. Only an interrupted attempt adds to
+    // the crash count. Keep plane.own until no recorded address remains.
     forget(L"plane.fix");
+    return done;
 }
 
 // ---- open and close. close: false, the display does not take the car's addresses, and all stays
+static void blank() {
+    if(blanked) return;
+    // If we cannot give the plane back now, keep the allocations live and
+    // remove the old navigation picture from our buffers in the meantime.
+    for(int i=0;i<2;i++) if(writable(mem[i])) memset(mem[i],0,Size);
+    __sync_synchronize();
+    blanked=true;
+}
 static bool close() {
     if(ours) {
-        U a=0,b=0;
-        const bool known=get(First,a) && get(Second,b);
-        if(!known || isOurs(a) || isOurs(b)) {            // another's addresses are not touched
-            if(carsOwn(a,b,false)) { cars[0]=a; cars[1]=b; }
-            if(!both(cars[0],cars[1])) { ihu_log(L"[plane] the car's addresses cannot be put back"); return false; }
-        }
+        bool changed=false;
+        if(!restored(phys,changed)) { blank(); return false; }
         Sleep(3*Rest);                                    // the display still reads the old one until its next picture
-        forget(L"plane.own");
+        U a=0,b=0;
+        if(!get(First,a) || !get(Second,b) || isOurs(a) || isOurs(b)) { blank(); return false; }
+        if((a!=cars[0] || b!=cars[1]) && !stockPair(a,b)) foreignPlane=true;
         ours=0;
     }
     for(int i=1;i>=0;i--) {
@@ -162,7 +207,13 @@ static bool close() {
         if(piece[i]) f.release(piece[i]);
         viewed[i]=built[i]=full[i]=false; piece[i]=0; mem[i]=0; phys[i]=0;
     }
-    if(open_) ihu_log(L"[plane] closed after %u frames, taken back %u times",frames,taken);
+    if(open_) {
+        if(!forget(L"plane.own") && there(L"plane.own")) {
+            recoveryPending=true;
+            ihu_log(L"[plane] display released, but the recovery marker could not be removed");
+        }
+        ihu_log(L"[plane] closed after %u frames, taken back %u times",frames,taken);
+    }
     open_=false; mark(false);
     return true;
 }
@@ -185,7 +236,7 @@ static bool rightDisplay() {
 static bool open() {
     U a=0,b=0;
     if(open_) return true;
-    if(stop || !lookUp()) return false;
+    if(stop || recoveryPending || foreignPlane || !lookUp()) return false;
     Byte tries='0';
     if(!marked) there(L"plane.try",&tries,1);
     if(tries>='2') { ihu_log(L"[plane] the last two runs ended while this was starting: it is left alone until the data are cleared"); return false; }
@@ -194,7 +245,8 @@ static bool open() {
     if(stop || !openDriver()) { mark(false); return false; }
     if(!carsOwn(cars[0],cars[1],false)) return refuse(L"that is not the driver display's plane as we know it",cars[0],cars[1]);
     // The one check that the numbers of the registers are right
-    if(!get(First,a) || !get(Second,b) || a!=cars[0] || b!=cars[1]) return refuse(L"the display reads other addresses than the car's",a,b);
+    if(!get(First,a) || !get(Second,b)) { foreignPlane=true; return refuse(L"the display's addresses cannot be read",a,b); }
+    if(a!=cars[0] || b!=cars[1]) { foreignPlane=true; return refuse(L"the display reads other addresses than the car's",a,b); }
     for(int i=0;i<2;i++) {
         Surface s={}; size_t at=0;
         if(!(piece[i]=f.reserve(W,H,&s))) return refuse(L"no video memory for a buffer",i,0);
@@ -209,7 +261,7 @@ static bool open() {
     if(!apart(phys[0],phys[1]) || !apart(phys[0],a) || !apart(phys[0],b) || !apart(phys[1],a) || !apart(phys[1],b)) return refuse(L"our memory is not our own",phys[0],phys[1]);
     ihu_log(L"[plane] the car's buffers are %x and %x, ours %x and %x",a,b,phys[0],phys[1]);
     if(!keep(L"plane.own",phys,sizeof phys)) { forget(L"plane.own"); return refuse(L"no note of it can be kept on the disk",0,0); }
-    frames=taken=next=0; lastAt=GetTickCount()-Rest;
+    frames=taken=next=0; lastAt=GetTickCount()-Rest; blanked=false;
     return open_=true;
 }
 
@@ -251,18 +303,19 @@ static bool show(U i) {
     if(!get(First,a) || !get(Second,b) || !get(Order,order)) return giveUp(L"the display's driver does not answer",GetLastError(),0);
     if(ours && !(isOurs(a) && isOurs(b))) {
         U now[2]={};
-        if(!carsOwn(now[0],now[1],false) || a!=now[0] || b!=now[1]) return giveUp(L"another program has the driver display",a,b);
+        if(!carsOwn(now[0],now[1],false) || a!=now[0] || b!=now[1]) { foreignPlane=true; return giveUp(L"another program has the driver display",a,b); }
         if(++taken>TakenMost) return giveUp(L"the car takes the driver display back again and again",a,b);
         cars[0]=a; cars[1]=b;
         ihu_log(L"[plane] the car has set its own addresses again: ours once more");
     }
-    if(!ours && (a!=cars[0] || b!=cars[1])) return giveUp(L"the display reads other addresses than the car's",a,b);
+    if(!ours && (a!=cars[0] || b!=cars[1])) { foreignPlane=true; return giveUp(L"the display reads other addresses than the car's",a,b); }
     changing=1; __sync_synchronize();
     if(stop) { changing=0; return giveUp(L"the program ends",a,b); }
     ours=1;                                               // before the call: a crash inside it is put right as well
     const bool put=both(phys[i],phys[i]);
     __sync_synchronize(); changing=0;
-    if(!put) return giveUp(L"the display does not take our address",phys[i],0);
+    if(!put || !get(First,a) || !get(Second,b) || a!=phys[i] || b!=phys[i])
+        return giveUp(L"the display does not take both of our addresses",a,b);
     shownAt=GetTickCount();
     if((order&Place)!=Ours) {                             // the navigation hides the plane when it has nothing to draw
         if(order&Place) return giveUp(L"another plane has the map's place",order,0);
@@ -299,6 +352,6 @@ static void begin(const wchar_t *base) {
     wsprintfW(folder,L"%s",base);
     auto handler=(void*(*)(DWORD,LONG(*)(void**)))GetProcAddressW(LoadLibraryW(L"coredll.dll"),L"AddVectoredExceptionHandler");
     if(handler) handler(1,onCrash);
-    repair();
+    recoveryPending=!repair();
 }
 }

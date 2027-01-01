@@ -58,7 +58,7 @@ static void logRingPut(const char *line,unsigned n) {
     }
     for(unsigned i=0;i<add;i++) { const unsigned char c=(unsigned char)line[i]; logBuf[logLen++]=(c<128)?(wchar_t)c:L'?'; }
     logBuf[logLen]=0;
-    logSeq++;
+    __atomic_add_fetch(&logSeq,1u,__ATOMIC_RELEASE);
     LeaveCriticalSection(logCs);
 }
 
@@ -118,6 +118,7 @@ static void describe(bool collapsed)
 
 // ---- the middle screen's way into the decoder
 static hw::Counter watching;                             // the phone is visible, in either layout
+static HANDLE audioHost;                                 // closed by WinCE when the host process exits
 alignas(8) static unsigned char work[projection::LiveInput::Room+projection::Queue::Capacity];
 static projection::LiveInput input(work);
 static bool resumed=true;
@@ -450,6 +451,9 @@ public:
   void startReceiver(bool air) {
     wchar_t path[320];
     if(!shared::area) { pendingConnect.clear(); state(4); return; }
+    if(__atomic_load_n(&aoaprobe::state,__ATOMIC_ACQUIRE)==aoaprobe::Running) {
+      pendingConnect.clear(); ihu_log(L"[host] the AOA test still holds the USB driver"); return;
+    }
     const unsigned now=GetTickCount();
     {
       // Hold both private locks while resetting the shared state. A timed-out
@@ -468,6 +472,9 @@ public:
         pendingConnect.request(now,air,100);
         return;
       }
+      shared::area->audio.halt(); shared::area->stop=1;
+      shared::hush();
+      if(!shared::audioQuiescent()) { pendingConnect.request(now,air,100); return; }
       leftAlone=false;
       set("wiped",0); blue=0; set("blue",0); wiredAfterBlue=false;
       if((hw::ended.get() && hw::ended.get()!=(0x10000|114)) || hw::broken.get()) { if(hw::ended.get()) startDecoder(); else hw::broken.put(0); }
@@ -622,6 +629,9 @@ if(what==22) {
       return;
     }
     if(what!=1 && what!=5) return;
+    if(running==1 && shared::area && shared::area->status.step==check::StepStopping) {
+      ihu_log(L"[host] the receiver is still giving the car its resources back"); return;
+    }
     if(running==1) {
       // The old receiver may still be listening after a disconnect: stop it before starting another,
       // or the second one would only fail on its mutex and say so as an error.
@@ -670,7 +680,15 @@ if(what==22) {
       hw::fpsShow=fps ? 1 : 0; hw::fpsValue=0; set("fpsBadge",fps ? 1 : 0);
     }
     set("appHome",0);
-    if(shared::open()) { startDecoder(); voice::begin(); }
+    if(shared::open()) {
+      startDecoder();
+      runlock::Guard audio;
+      if(!audioHost && audio.open(appid::AudioMutex,nullptr,15)==runlock::Ready) {
+        audioHost=audio.local; audio.local=0;
+        shared::area->audio.newHost();           // the previous audio owner no longer has a process lock
+        voice::begin();
+      } else if(!audioHost) ihu_log(L"[host] another window still owns our audio engine");
+    }
     night::begin(g_base); set("carPlayTheme",night::selected);
     readStatus();
     if(shared::area) {
@@ -724,10 +742,15 @@ protected:
         else { ihu_log(L"[host] AOA probe finished: no MTP/U disk yet, retry in 10s"); set("stickReady",0); set("stickCount",0); probeRetryAt=GetTickCount()+10000; }
       }
       if(probeRetryAt && (long)(GetTickCount()-probeRetryAt)>=0) { probeRetryAt=0; if(stick::count()) { ihu_log(L"[host] delayed export after MTP remount"); onProbe(2); } }
-      if(logSeq!=logSeqSeen) {
-        wchar_t snap[4096];
-        EnterCriticalSection(logCs); memcpy(snap,logBuf,(logLen+1)*sizeof(wchar_t)); LeaveCriticalSection(logCs);
-        logSeqSeen=logSeq; setStr("logTail",snap);
+      if(__atomic_load_n(&logSeq,__ATOMIC_ACQUIRE)!=logSeqSeen) {
+        // This snapshot belongs to the Qt thread. A WinCE stack cannot jump
+        // across the uncommitted pages beneath an 8 KiB local array.
+        static wchar_t snap[4096];
+        EnterCriticalSection(logCs);
+        memcpy(snap,logBuf,(logLen+1)*sizeof(wchar_t));
+        logSeqSeen=__atomic_load_n(&logSeq,__ATOMIC_RELAXED);
+        LeaveCriticalSection(logCs);
+        setStr("logTail",snap);
       }
       static int stickBeat=0;
       if(++stickBeat>=100) { stickBeat=0; const int sc=(int)stick::count(); set("stickCount",sc); set("stickReady",sc ? 1 : 0); }   // about two seconds

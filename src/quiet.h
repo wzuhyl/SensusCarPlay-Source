@@ -13,6 +13,7 @@ static BOOL (*writeOf)(HANDLE,void*,const void*,DWORD,DWORD*);
 static HANDLE (*openOf)(DWORD,BOOL,DWORD);
 static HANDLE (*snapshot)(DWORD,DWORD); static BOOL (*done)(HANDLE),(*first)(HANDLE,void*),(*next)(HANDLE,void*);
 static HANDLE program;
+static DWORD programId;
 static volatile int wanted,over,on;                       // on: we have set it, and it is to be cleared
 static bool never;                                        // another program, or it cannot be written
 static unsigned lookAt,again;
@@ -39,6 +40,23 @@ static volatile int shown,named;                          // shown: the phone is
 static volatile unsigned turn;                            // goes up with each change: tiles.h then has the HMI ask anew
 static DWORD labelAt;
 static unsigned renamed;
+// Read failures can be transient. Only forget a value we changed if the
+// original DiPO process has actually disappeared (or replaced the value).
+static bool stillThere() {
+    if(!program || !programId) return false;
+    HANDLE h=snapshot(0x40000002,0);
+    if(!h || h==INVALID_HANDLE_VALUE) return true;
+    programs::Process p{};
+    p.size=sizeof p;
+    bool found=false;
+    if(!first(h,&p)) { done(h); return true; }
+    do {
+        if(p.id==programId && programs::same(p.exe,L"DiPO.exe")) { found=true; break; }
+        p.size=sizeof p;
+    } while(next(h,&p));
+    done(h);
+    return found;
+}
 static bool face(HANDLE h,DWORD &at,unsigned &number,unsigned char &own) {
     DWORD got=0; at=0;
     return h && readOf(h,(const void*)(size_t)Face,&at,4,&got) && got==4 && at>=0x10000 && at<0x40000000 && !(at&3) &&
@@ -46,9 +64,18 @@ static bool face(HANDLE h,DWORD &at,unsigned &number,unsigned char &own) {
 }
 static bool face(DWORD &at,unsigned &number,unsigned char &own) { return face(program,at,number,own); }
 static bool write(DWORD at,unsigned number) { DWORD n=0; return writeOf(program,(void*)(size_t)(at+Label),&number,4,&n) && n==4; }
+static bool labelReleased(DWORD original) {
+    DWORD at; unsigned number; unsigned char own;
+    return face(at,number,own) && (at!=original || own || number!=Named);
+}
 static void label() {
     DWORD at; unsigned number; unsigned char own;
-    if(!face(at,number,own)) { named=0; return; }         // it has ended, and its memory with it
+    if(!face(at,number,own)) {
+        DWORD pointer=0,got=0;
+        if(named && ((!stillThere()) ||
+           (readOf(program,(const void*)(size_t)Face,&pointer,4,&got) && got==4 && pointer!=labelAt))) named=0;
+        return;
+    }
     if(named && at!=labelAt) named=0;                    // the current face has its own label
     if(shown && !never) {
         if(own || number>6) { named=0; return; }
@@ -56,13 +83,13 @@ static void label() {
         if(renamed>=Often) { named=0; return; }           // it does not want to: no quarrel
         labelAt=at; named=1;                              // first: a crash clears it as well
         const bool good=write(at,Named);
-        if(!good) named=0;
+        if(!good && labelReleased(at)) named=0;
         if(!renamed || !good) ihu_log(L"[quiet] a phone for the list of sources, it was %u: %u (1 is good)",number,(unsigned)good);
         renamed=good ? renamed+1 : (unsigned)Often;
         if(good) turn=turn+1;
     } else {
         if(named) {
-            const bool good=own || number!=Named || write(at,0);
+            const bool good=own || number!=Named || (write(at,0) && labelReleased(at));
             if(!good) return;
             ihu_log(L"[quiet] no phone for the list of sources any more, set %u times",renamed);
             named=0; turn=turn+1;
@@ -70,7 +97,7 @@ static void label() {
         renamed=0;
     }
 }
-static void drop() { if(HANDLE h=__atomic_exchange_n(&program,(HANDLE)0,__ATOMIC_ACQ_REL)) CloseHandle(h); }
+static void drop() { if(HANDLE h=__atomic_exchange_n(&program,(HANDLE)0,__ATOMIC_ACQ_REL)) CloseHandle(h); programId=0; }
 static bool lookUp() {
     HANDLE core=LoadLibraryW(L"coredll.dll"),tool=LoadLibraryW(L"toolhelp.dll");
     const struct { void *to; HANDLE from; const wchar_t *name; } all[]={{&readOf,core,L"ReadProcessMemory"},{&writeOf,core,L"WriteProcessMemory"},{&openOf,core,L"OpenProcess"},
@@ -94,7 +121,7 @@ static bool find() {
         if(!readOf(found,(const void*)(size_t)at,part,sizeof part,&got) || got!=sizeof part) { ihu_log(L"[quiet] the radio's CarPlay cannot be read, error %u",GetLastError()); CloseHandle(found); return false; }
         for(unsigned v:part) sum=(sum^v)*0x01000193u;
     }
-    if(sum==Sum) { __atomic_store_n(&program,found,__ATOMIC_RELEASE); return true; }
+    if(sum==Sum) { programId=id; __atomic_store_n(&program,found,__ATOMIC_RELEASE); return true; }
     ihu_log(L"[quiet] the radio's CarPlay is another one, %x: it is left alone",sum);
     never=true; CloseHandle(found);
     return false;
@@ -102,7 +129,8 @@ static bool find() {
 static bool off() {
     unsigned char v=0;
     if(!on) return true;
-    if(look(v) && v==1 && !put(0)) return false;          // unreadable: it has ended, and its memory with it
+    if(!look(v)) { if(stillThere()) return false; }
+    else if(v==1 && (!put(0) || !look(v) || v==1)) return false;
     on=0;
     ihu_log(L"[quiet] the radio's CarPlay reports errors again, set anew %u times",again);
     return true;
@@ -116,7 +144,10 @@ static void step() {
         lookAt=t|1;
         if(!find()) return;
     }
-    if(!look(v)) { ihu_log(L"[quiet] the radio's CarPlay has ended"); on=0; drop(); return; }
+    if(!look(v)) {
+        if(!stillThere()) { ihu_log(L"[quiet] the radio's CarPlay has ended"); on=named=0; source=0; drop(); }
+        return;
+    }
     if(v>1) { ihu_log(L"[quiet] not the switch as we know it: %u",v); never=true; return; }
     if(v==1) return;                                      // ours, or its own for a moment: seen again soon
     const bool before=on;
@@ -146,10 +177,17 @@ static void repair() {
     unsigned char v=0,own; DWORD at; unsigned number;
     if(!find()) return;
     // It says 5 by itself only with a session of its own
-    if(face(at,number,own) && number==Named && !own) ihu_log(L"[quiet] a phone left by the last run, cleared: %u",(unsigned)write(at,0));
+    if(face(at,number,own) && number==Named && !own) {
+        labelAt=at; named=1;
+        if(write(at,0) && labelReleased(at)) named=0;
+        ihu_log(L"[quiet] a phone left by the last run, cleared: %u",(unsigned)!named);
+    }
     if(!look(v) || v!=1) return;
     for(int i=0;i<10 && !__atomic_load_n(&over,__ATOMIC_ACQUIRE);i++) { Sleep(100); if(!look(v) || v!=1) return; }
-    if(!__atomic_load_n(&over,__ATOMIC_ACQUIRE)) ihu_log(L"[quiet] left on by the last run, cleared: %u",(unsigned)put(0));
+    if(!__atomic_load_n(&over,__ATOMIC_ACQUIRE)) {
+        on=1;
+        ihu_log(L"[quiet] left on by the last run, cleared: %u",(unsigned)off());
+    }
 }
 static DWORD run(void*) {
     if(!lookUp()) return 1;
@@ -157,9 +195,13 @@ static DWORD run(void*) {
     if(handler) handler(1,onCrash);
     repair();
     while(!__atomic_load_n(&over,__ATOMIC_ACQUIRE)) { step(); label(); if(!never) listen(); Sleep(200); }
-    shown=0; label();
-    for(int i=0;i<10 && !off();i++) Sleep(100);
-    if(on) ihu_log(L"[quiet] the switch stays on until the phone is connected anew or the radio restarts");
+    shown=wanted=0;
+    for(unsigned i=0;;i++) {
+        label(); const bool released=off();
+        if(released && !named) break;
+        if(i==10) ihu_log(L"[quiet] waiting for the radio's CarPlay settings to be restored");
+        Sleep(i<10 ? 100 : 500);
+    }
     drop();
     return 0;
 }

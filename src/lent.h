@@ -46,32 +46,49 @@ static void listen() {
     }
     __atomic_store_n(&answers,answers+1,__ATOMIC_RELEASE);
 }
-static void say(unsigned kind,bool on) {
+static bool say(unsigned kind,bool on) {
     const unsigned t=GetTickCount();
     const int e=status((int)CarPlay,on,0,(unsigned short)kind);
     ihu_log(L"[lent] %s, kind %x: %d (0 is good), %u ms",on ? L"asked for the car's sound" : L"given back",kind,e,GetTickCount()-t);
-    if(on) { shared::area->borrowed=have=e ? 0 : kind; result=e; __atomic_store_n(&done,1u,__ATOMIC_RELEASE); } else shared::area->borrowed=have=0;
+    if(on) {
+        __atomic_store_n(&have,e ? 0u : kind,__ATOMIC_RELEASE);
+        // request() records the intent before this driver call. An explicit
+        // refusal never acquired the resource.
+        if(e) __atomic_store_n(&shared::area->borrowed,0u,__ATOMIC_RELEASE);
+        result=e; __atomic_store_n(&done,1u,__ATOMIC_RELEASE);
+    } else if(!e) {
+        __atomic_store_n(&shared::area->borrowed,0u,__ATOMIC_RELEASE);
+        __atomic_store_n(&have,0u,__ATOMIC_RELEASE);
+    }
+    return !e;
 }
 // Keep the slot until the worker has finished giving it back. A cancelled request
 // can still be inside GetSoundOutStatus when the next stream comes along.
 enum : unsigned { Release=~0u };
 // On a thread of its own: nobody knows how long the radio takes.
 static DWORD work(void*) {
-    if(const unsigned left=shared::area->borrowed) say(left,false);        // the radio has ended this program before it could
     for(;;) {
         const unsigned w=__atomic_load_n(&want,__ATOMIC_ACQUIRE);
         if(w==Release) {
-            if(have) say(have,false);
+            const unsigned kind=__atomic_load_n(&have,__ATOMIC_ACQUIRE);
+            if(kind && !say(kind,false)) { Sleep(500); continue; }
+            // Cancellation before the request reached the worker never held
+            // the sound. A failed release above retains both the slot and note.
+            __atomic_store_n(&shared::area->borrowed,0u,__ATOMIC_RELEASE);
             __atomic_store_n(&want,0u,__ATOMIC_RELEASE);
-        } else if(w && !done) say(w,true);
+        } else if(w && !__atomic_load_n(&done,__ATOMIC_ACQUIRE)) say(w,true);
         else listen();
     }
 }
-static void stop() { if(want) __atomic_store_n(&want,Release,__ATOMIC_RELEASE); }
+static void stop() { if(__atomic_load_n(&want,__ATOMIC_ACQUIRE)) __atomic_store_n(&want,Release,__ATOMIC_RELEASE); }
 // Is there such a way in this radio?
 static bool ready() {
     if(!looked) {
         looked=true; usable=library();
+        if(const unsigned left=__atomic_load_n(&shared::area->borrowed,__ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&have,left,__ATOMIC_RELEASE);
+            __atomic_store_n(&want,Release,__ATOMIC_RELEASE);
+        }
         HANDLE h=usable ? CreateThread(0,0,work,0,0,0) : 0;
         if(h) CloseHandle(h); else usable=false;
     }
@@ -79,10 +96,16 @@ static bool ready() {
 }
 // Music has to keep playing while the radio answers a notice.
 static unsigned heard,asked;
-static bool available() { return !__atomic_load_n(&want,__ATOMIC_ACQUIRE); }
-static void request(unsigned kind) {
-    heard=answers; asked=GetTickCount(); done=0;
+static bool available() {
+    return !__atomic_load_n(&want,__ATOMIC_ACQUIRE) && !__atomic_load_n(&shared::area->borrowed,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&shared::area->guidanceBorrowed,__ATOMIC_ACQUIRE);
+}
+static bool request(unsigned kind) {
+    if(shared::area->audio.stopped() || shared::area->stop || !available()) return false;
+    heard=answers; asked=GetTickCount(); __atomic_store_n(&done,0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&shared::area->borrowed,kind,__ATOMIC_RELEASE);
     __atomic_store_n(&want,kind,__ATOMIC_RELEASE);
+    return true;
 }
 enum Reply { Pending, Failed, Granted };
 static Reply poll() {
@@ -94,10 +117,11 @@ static Reply poll() {
 static bool start(unsigned kind) {
     if(!ready()) return false;
     const unsigned t=GetTickCount();
-    while(!available()) { if(GetTickCount()-t>3000) { ihu_log(L"[lent] the radio does not answer"); return false; } Sleep(5); }
-    request(kind);
+    while(!available()) { if(shared::area->audio.stopped() || shared::area->stop || GetTickCount()-t>3000) { ihu_log(L"[lent] the radio does not answer or the session is stopping"); return false; } Sleep(5); }
+    if(!request(kind)) return false;
     while(poll()==Pending) {
-        if(GetTickCount()-asked>3000) { ihu_log(L"[lent] the radio does not answer"); stop(); usable=false; return false; }
+        if(shared::area->audio.stopped() || shared::area->stop) { stop(); return false; }
+        if(GetTickCount()-asked>3000) { ihu_log(L"[lent] the radio does not answer"); stop(); return false; }
         Sleep(5);
     }
     if(result) { stop(); return false; }

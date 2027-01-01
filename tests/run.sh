@@ -14,7 +14,14 @@ fi
 bash tests/build-host.sh "$T"
 rm -f "$T/data/stop"
 names=(); ids=()
-run() { local n=$1; shift; perl -e 'alarm 60; exec @ARGV' "$@" > "$T/$n.out" 2>&1 & names+=("$n"); ids+=($!); }
+run() {
+    local n=$1 limit=60
+    shift
+    # The end-to-end audio route test takes about 57 seconds even when run alone.
+    # Allow for scheduler delays during parallel regression, retaining a deadline.
+    if [ "$n" = voice-nav ]; then limit=120; fi
+    perl -e 'alarm shift @ARGV; exec @ARGV' "$limit" "$@" > "$T/$n.out" 2>&1 & names+=("$n"); ids+=($!)
+}
 for n in voice plane quiet route wheel decoder bluetooth names dns full fourth choice home boot live car carlife cluster night; do run $n "$T/$n"; done
 run voice-lent "$T/voice" lent
 run voice-media "$T/voice" media
@@ -25,10 +32,13 @@ run voice-parallel-mix "$T/voice" parallel-mix
 run voice-handoff "$T/voice" handoff
 run voice-format "$T/voice" format
 run voice-microphone "$T/voice" microphone
+run voice-audio-loans "$T/voice" audio-loans
+run voice-audio-stop "$T/voice" audio-stop
 run decoder-map-frame "$T/decoder" map-frame
 run session-layout-failure "$T/host" --layout-failure
 run session-video-recovery "$T/host" --video-recovery
 run session-review-streams "$T/host" --review-streams
+run session-map-watchdog "$T/host" --map-watchdog
 run session-review-replies "$T/host" --review-replies
 mkdir -p "$T/review-settings"
 run session-review-resolution "$T/host" --review-resolution "$T/review-settings"
@@ -46,7 +56,7 @@ names=(); ids=()
 finish
 # The receiver scenarios and simulated phones use the same listening and source port ranges.
 # Run them sequentially so a parallel test cannot consume another test's ports or timing budget.
-for way in yes no silent lost air; do
+for way in yes no silent lost air shutdown; do
     run receiver-$way "$T/receiver" $way
     finish
 done

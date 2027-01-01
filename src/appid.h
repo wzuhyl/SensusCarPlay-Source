@@ -19,5 +19,6 @@
 namespace appid {
 enum : unsigned { ListenFirst=52400, ListenEnd=52500, OutgoingFirst=52580, BluetoothChannel=0x564f4350, PackageByte=0xeb };
 static const wchar_t ReceiverMutex[]=APP_PREFIX_W L"ReceiverRun", BluetoothMutex[]=APP_PREFIX_W L"BluetoothRun";
+static const wchar_t AudioMutex[]=APP_PREFIX_W L"AudioRun";
 static const wchar_t ReceiverGuard[]=L"SensusCarPlayReceiverRun", BluetoothGuard[]=L"SensusCarPlayBluetoothRun";
 }

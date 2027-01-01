@@ -2,7 +2,7 @@
 #include <ihu/ihu.h>
 namespace quiet { static volatile unsigned source; static volatile int wanted; }
 namespace session { static volatile unsigned played; }
-namespace shared { struct Area { unsigned routed,asked,regain,routeKnown; }; static Area *area=new Area(); }
+namespace shared { struct Area { unsigned routed,asked,regain,routeKnown; }; static Area *area=new Area(); static bool audioIdle=true; static bool audioQuiescent() { return audioIdle; } }
 #include "../src/route.h"
 static unsigned clock_=1000; static std::string said; static std::vector<std::string> sent; static bool there=true,agrees=true; static int joined; static void (*tick)();
 DWORD GetTickCount() { return clock_; } void Sleep(DWORD ms) { clock_+=ms; if(tick) tick(); } DWORD GetLastError() { return 0; } HANDLE LoadLibraryW(const wchar_t*) { return (HANDLE)1; }
@@ -28,6 +28,14 @@ int main() {
     quiet::source=0x10211; quiet::wanted=1; go({{200,[] { assert(shared::area->routed); ++session::played; }},{1000,play},{2000,[] { assert(quiet::source==0x1015d && shared::area->asked); route::over=1; }}}); assert(all()=="5d 11 " && quiet::source==0x10211 && !shared::area->routed);
     // The driver chooses the radio, then plays again; the phone is unplugged, and the radio is as before
     go({{100,play},{1000,[] { quiet::source=0x10212; }},{3000,play},{5000,[] { quiet::wanted=0; }},{9000,stop}}); assert(all()=="5d 5d 12 " && quiet::source==0x10212);
+    // A failed return must keep the saved source until the car confirms it.
+    quiet::wanted=1; quiet::source=0x10211;
+    go({{100,play},{1000,[] { assert(quiet::source==0x1015d); agrees=false; }}, {1500,stop},
+        {3000,[] { assert(route::before==0x11 && quiet::source==0x1015d); agrees=true; }}});
+    assert(sent.size()>=3 && sent.front()=="5d" && sent.back()=="11" && quiet::source==0x10211 && !route::before);
+    go({{100,play},{1000,[] { shared::audioIdle=false; }},{1500,stop},
+        {4000,[] { assert(sent.size()==1 && route::before==0x11 && quiet::source==0x1015d); shared::audioIdle=true; }}});
+    assert(all()=="5d 11 " && quiet::source==0x10211);
     // The driver has chosen something else: it stays
     quiet::wanted=1; go({{100,play},{1000,[] { quiet::source=0x10213; }},{2000,stop}}); assert(all()=="5d " && quiet::source==0x10213);
     // The radio does not agree, or nobody listens: after two times it is left alone

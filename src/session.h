@@ -96,14 +96,17 @@ struct Stream {
     u8 set[MostSettings]; unsigned setSize,configMask; bool fresh,lost;    // lost: wait for an independently decodable picture
     S line; bool wanted; u8 key[32]; unsigned long long count; unsigned n; u8 buf[128+MostPicture];
     unsigned interruptedAt; bool invalid,ready,rejoining,mapRetry;
+    unsigned activityAt,frameAt,frameSerial,probeAt;       // instrument stream only; other traffic cannot refresh it
     unsigned *pictures,*w,*h; bool map;
     enum : unsigned { Configured=projection::NalSps|projection::NalPps };
+    void activity() { if(map) activityAt=GetTickCount()|1; }
+    void forgetActivity() { activityAt=frameAt=frameSerial=probeAt=0; }
     void interrupt(bool keepLayout) {
         rejoining|=ready;
         if(map) mapRetry|=ready;
         ready=false; lost=true;
         if(!interruptedAt) interruptedAt=GetTickCount()|1;
-        if(map) { __atomic_add_fetch(&mapGeneration,1u,__ATOMIC_RELEASE); wantMap=1; }
+        if(map) { forgetActivity(); __atomic_add_fetch(&mapGeneration,1u,__ATOMIC_RELEASE); wantMap=1; }
         else {
             const unsigned shape=keepLayout ? shared::tag()&3 : 0;
             shared::clear(true); shared::configuration(shape);
@@ -116,6 +119,7 @@ struct Stream {
         if(!interrupted && map && (wanted || line!=None)) __atomic_add_fetch(&mapGeneration,1u,__ATOMIC_RELEASE);
         sock::close(line); line=None; wanted=false; n=0; count=0; setSize=configMask=0;
         fresh=invalid=ready=false;
+        forgetActivity();
         if(!interrupted) { lost=rejoining=mapRetry=false; interruptedAt=0; }
         if(!map) mainFrameTag=0;
     }
@@ -157,7 +161,7 @@ struct Stream {
         memcpy(set,config,used); setSize=used; configMask=mask;
         if(w && h) { *w=width; *h=height; }
         ihu_log(L"[screen] %s: H.264 profile %u, %u x %u",map?L"map":L"main",b[1],width,height);
-        fresh=true;
+        fresh=true; activity();
     }
     void picture(const u8 *p,unsigned k) {
         if(pictures && !(*pictures)++) ihu_log(L"[screen] %s: the first picture, %u bytes",map?L"map":L"main",k);
@@ -202,14 +206,24 @@ struct Stream {
         }
         if(!projection::startCodes(unit,front+k,front+k)) return;
         lost=!flow.put(unit,front+k,mapEpoch());
-        if(lost) wantMap=1; else { fresh=false; if(coded && (ready || startable)) { ready=true; interruptedAt=0; rejoining=false; } }
+        if(lost) wantMap=1;
+        else {
+            fresh=false;
+            if(coded && (ready || startable)) {
+                ready=true; interruptedAt=0; rejoining=false;
+                activity(); frameAt=activityAt; ++frameSerial; probeAt=0;
+            }
+        }
+    }
+    void disconnected() {
+        sock::close(line); line=None; n=0; fresh=true;
+        interrupt(true);                                 // allow the phone to reopen or SETUP this stream
     }
     void read() {
         const int got=sock::receive(line,buf+n,sizeof buf-n);
         if(got<=0) {
             ihu_log(L"[screen] %s: closed by the phone",map?L"map":L"main");
-            sock::close(line); line=None; n=0; fresh=true;
-            interrupt(true);
+            disconnected();
             return;
         }
         n+=(unsigned)got;
@@ -223,9 +237,9 @@ struct Stream {
             else if(m[4]==0 && body>=16) {
                 u8 nonce[8];
                 pairing::counter(nonce,count);
-                if(cr_open(key,nonce,m,128,m+128,body-16,m+128+body-16)) { heard=GetTickCount(); count++; picture(m+128,body-16); }
+                if(cr_open(key,nonce,m,128,m+128,body-16,m+128+body-16)) { heard=GetTickCount(); activity(); count++; picture(m+128,body-16); }
                 else if(!status->broken++) ihu_log(L"[screen] %s: a picture cannot be opened",map?L"map":L"main");
-            } else if(m[4]==2 && !body) heard=GetTickCount();
+            } else if(m[4]==2 && !body) { heard=GetTickCount(); activity(); }
             at+=128+body;
         }
         memmove(buf,buf+at,n-at); n-=at;
@@ -517,6 +531,67 @@ static void updateTheme() {
     if(mapTries || screen[1].wanted || screen[1].count) themeStep(MapNight,mode);
 }
 static bool wholePicture(const char *id) { w.clear(); Node *p=w.dict(); w.set(p,"uuid",id); return command("forceKeyFrame",p); }
+
+// A still map may legitimately send only its own keepalive, or send nothing
+// until asked for a key frame. Check that channel independently of the main
+// screen/audio/clock, and only a fresh usable picture completes the probe.
+enum : unsigned { MapIdle=2500, MapFrameCheck=5000, MapProbeWait=2500, MapRenderWait=3000, MapRenderMost=3 };
+static bool mapStalled,mapSuspended;
+static unsigned mapRenderFailures;
+static void loseMap(const wchar_t *why) {
+    ihu_log(L"[map] %s; invalidating the instrument picture",why);
+    mapStalled=true;
+    screen[1].disconnected();
+}
+static void watchMapTraffic(unsigned t) {
+    Stream &map=screen[1];
+    if(!status->now || !map.ready) return;
+    if(map.probeAt) {
+        if((int)(t-map.probeAt)>=(int)MapProbeWait) loseMap(L"no fresh instrument picture after a keyframe request");
+        return;
+    }
+    if((int)(t-map.activityAt)<(int)MapIdle && (int)(t-map.frameAt)<(int)MapFrameCheck) return;
+    map.probeAt=t|1;
+    keyAt[1]=t;
+    ihu_log(L"[map] checking the instrument stream for a fresh picture");
+    wholePicture(MapId);
+}
+
+// Accepted network frames are not proof of an updated map. The receiver also
+// checks the instrument renderer's new-picture counter, independent of the
+// display flips that may merely re-show the same texture.
+static struct MapPresentation {
+    unsigned generation,accepted,shown,since;
+    bool begun,pending;
+    bool stalled(unsigned epoch,unsigned frames,unsigned drawnEpoch,unsigned drawn,unsigned t) {
+        if(!begun || generation!=epoch) {
+            generation=epoch; accepted=frames; shown=drawn; since=t; begun=true;
+            pending=frames && (!drawn || drawnEpoch!=epoch);
+        } else if(drawn!=shown && drawnEpoch==epoch) {
+            shown=drawn; accepted=frames; pending=false;
+        } else if(accepted!=frames) {
+            accepted=frames;
+            if(!pending) { since=t; pending=true; }
+        }
+        return pending && t-since>=MapRenderWait;
+    }
+} mapPresentation;
+static void watchMapPresentation(unsigned drawnEpoch,unsigned drawn,unsigned t) {
+    Stream &map=screen[1];
+    if(!map.ready) { mapPresentation={}; return; }
+    const unsigned epoch=mapEpoch();
+    if(drawn && drawnEpoch==epoch && (!mapPresentation.begun || mapPresentation.generation!=epoch || mapPresentation.shown!=drawn)) {
+        mapStalled=false; mapRenderFailures=0;
+    }
+    if(mapPresentation.stalled(epoch,map.frameSerial,drawnEpoch,drawn,t)) {
+        loseMap(L"the instrument decoder or renderer stopped presenting new frames");
+        if(++mapRenderFailures>=MapRenderMost) {
+            mapSuspended=true; map.wanted=map.mapRetry=false; mapTries=4; wantMap=0;
+            restartMapZoom();
+            ihu_log(L"[map] too many failures without a new displayed picture; instrument left to the car until the next setup");
+        }
+    }
+}
 static bool hid(const char *id,const u8 *report,unsigned size) {
     w.clear();
     Node *r=w.dict();
@@ -1009,6 +1084,7 @@ static void endSession() {
     status->soundKind=0;
     clock_.phone=Address{}; clock_.asked=clock_.offset=0; clock_.set=false;
     mapAsked=mapTries=0; restartMapZoom();
+    mapPresentation={}; mapStalled=mapSuspended=false; mapRenderFailures=0;
     fingersDone=shared::area->fingers; keysDone=shared::area->keys; assistantDone=shared::area->assistant;
     takenSeen=shared::area->taken; returnedSeen=shared::area->returned; sound_=Theirs;
     contact[0]={}; contact[1]={}; twoLogged=false;        // a finger that was down when the phone went would be down for the next one
@@ -1056,6 +1132,7 @@ bool Line::session(const Request &r) {
             ihu_log(L"[session] stream %u",type);
             if(type==110 || type==111) {
                 const unsigned map=type-110;
+                if(map && mapSuspended) { mapSuspended=false; mapRenderFailures=0; mapTries=0; }
                 screen[map].begin(verify.shared,id);
                 if(map) restartMapZoom();
                 else { shared::clear(true); resize.configuration(0); }
@@ -1336,7 +1413,7 @@ static void step(unsigned ms) {
             if(reconnect) ihu_log(L"[map] the new geometry needs a new connection");
             const bool newScene=oldView!=cluster::now[cluster::View];
             const bool newSide=oldSide!=cluster::now[cluster::Side] && cluster::now[cluster::View]!=cluster::MapOnly;
-            if(newScene || newSide || oldEta!=cluster::now[cluster::Eta]) {
+            if((newScene || newSide || oldEta!=cluster::now[cluster::Eta]) && !mapSuspended) {
                 cluster::sceneRequested();
                 zoomSeq=sceneSeq=0;
                 mapTries=0; mapAsked=0;
@@ -1349,8 +1426,8 @@ static void step(unsigned ms) {
         mapTries=mapAsked=0; restartMapZoom();
         ihu_log(L"[map] the instrument video was lost; requesting its scene again");
     }
-    if(events.line!=None && status->now && screen[0].wanted && !screen[1].ready && mapTries<4 && (!mapTries || (int)(t-mapAsked)>5000)) askMap();
-    if(events.line!=None && status->now) {
+    if(events.line!=None && status->now && !mapSuspended && screen[0].wanted && !screen[1].ready && mapTries<4 && (!mapTries || (int)(t-mapAsked)>5000)) askMap();
+    if(events.line!=None && status->now && !mapSuspended) {
         switch(const unsigned what=cluster::due(screen[1].ready ? (unsigned)screen[1].count : 0,t)) {
             case cluster::Idle: break;
             case cluster::Refresh: askMap(true); break;
@@ -1376,6 +1453,7 @@ static void step(unsigned ms) {
     for(unsigned i=0;i<Lines;i++) if(ready[Doors+i] && lines[i].line==list[Doors+i]) lines[i].read();
     if(ready[Doors+3] && events.line==list[Doors+3]) onEvents();
     for(unsigned i=0;i<2;i++) if(ready[Doors+4+i] && screen[i].line==list[Doors+4+i]) screen[i].read();
+    watchMapTraffic(GetTickCount());
     if(events.line!=None && status->now) expireMapReplies(GetTickCount());
     resize.step(); // read waiting replies and the first picture before acting
     if(ready[Clock]) onTime();

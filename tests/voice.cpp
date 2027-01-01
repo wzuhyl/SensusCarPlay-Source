@@ -76,8 +76,8 @@ static std::vector<Header*> empty_; static int r_open(HANDLE *h,unsigned d,const
 static void recorder() { int at=0; for(;;) { Sleep(20); std::lock_guard<std::mutex> l(hm); if(empty_.empty()) continue; auto h=empty_[0]; empty_.erase(empty_.begin()); for(unsigned i=0;i<h->length/2;i++) ((short*)h->data)[i]=(short)(8000*sin(2*M_PI*400*at++/micRate_)*micLoud/8000); h->recorded=h->length; __atomic_fetch_or(&h->flags,Done,__ATOMIC_RELEASE); } }
 HANDLE LoadLibraryW(const wchar_t*) { return (HANDLE)1; }
 // The radio's way for a call and the assistant: what was asked for, in words. Its answer is a message.
-static std::atomic<bool> radio{false}; static std::atomic<int> refuses,messages,guideRefuses,guideReply{1}; static std::string lentTo,navTo; static unsigned process[64]={0,0x77};
-static int i_status(int who,unsigned char on,unsigned short z,unsigned short kind) { char b[20]; snprintf(b,20,"%d:%x ",on,kind); if(who==38) { assert(!on && !z && kind==21); std::lock_guard<std::mutex> l(m); navTo+=b; return 0; } assert(who==0x23 && !z); std::lock_guard<std::mutex> l(m); lentTo+=b; if(on && !refuses) ++messages; return on ? refuses.load() : 0; }
+static std::atomic<bool> radio{false}; static std::atomic<int> refuses,messages,guideRefuses,guideReply{1}; static std::string lentTo,navTo; static std::atomic<bool> refuseLentReturn,refuseNavReturn; static std::atomic<unsigned> lentReturns,navReturns; static unsigned process[64]={0,0x77};
+static int i_status(int who,unsigned char on,unsigned short z,unsigned short kind) { char b[20]; snprintf(b,20,"%d:%x ",on,kind); if(who==38) { assert(!on && !z && kind==21); std::lock_guard<std::mutex> l(m); navTo+=b; ++navReturns; return refuseNavReturn ? 5 : 0; } assert(who==0x23 && !z); std::lock_guard<std::mutex> l(m); lentTo+=b; if(on && !refuses) ++messages; if(!on) ++lentReturns; return on ? refuses.load() : refuseLentReturn ? 5 : 0; }
 // The HMI manager's answer to the request comes as an event: source 21, state 0 (ours) or not. 0 in guideReply: none.
 static int i_guide(int who,unsigned char on,unsigned short z,unsigned short kind,unsigned char mute) {
     assert(who==38 && on && !z && kind==21 && !mute);
@@ -393,6 +393,98 @@ static void microphoneTest() {
     delete area; area=nullptr;
     puts("microphone generation, bounded ring and driver cleanup: OK");
 }
+static void audioLoansTest() {
+    static shared::Area memory;
+    area=&memory; radio=true; refuseLentReturn=true;
+    // Simulate a host process dying with a Notice still borrowed.
+    memory.borrowed=lent::Notice;
+    assert(lent::ready());
+    auto until=[](auto condition) {
+        const unsigned start=GetTickCount();
+        while(!condition() && GetTickCount()-start<2500) Sleep(5);
+        assert(condition());
+    };
+    until([] { return lentReturns.load()>0; });
+    assert(memory.borrowed==lent::Notice && lent::have==lent::Notice && !lent::available());
+    assert(!shared::audioQuiescent() && !lent::request(lent::Speech));
+    refuseLentReturn=false; until([] { return lent::available(); });
+    assert(!memory.borrowed && !lent::have && shared::audioQuiescent() && lentReturns>=2);
+    // A live request follows the same rule when its return is refused.
+    assert(lent::start(lent::Notice)); refuseLentReturn=true;
+    const unsigned previous=lentReturns; lent::stop();
+    until([&] { return lentReturns>previous; });
+    assert(memory.borrowed==lent::Notice && !lent::available());
+    refuseLentReturn=false; until([] { return lent::available(); });
+
+    guideReply=0; assert(navsource::ask());
+    refuseNavReturn=true; navsource::give();
+    assert(navsource::held==navsource::Returning && memory.guidanceBorrowed==1 && !lent::available());
+    assert(!navsource::ask() && !shared::audioQuiescent());
+    refuseNavReturn=false; navsource::returnAt=0; navsource::reap();
+    assert(!navsource::held && !memory.guidanceBorrowed && lent::available());
+    // Recover the guidance loan recorded by a former host as well.
+    memory.guidanceBorrowed=1; refuseNavReturn=true; navsource::reap();
+    assert(memory.guidanceBorrowed && navsource::held==navsource::Returning);
+    refuseNavReturn=false; navsource::returnAt=0; navsource::reap();
+    assert(shared::audioQuiescent());
+    puts("Notice and Guidance returns retain their loans until accepted: OK");
+    fflush(stdout); _Exit(0); // lent's worker is process-lifetime, as in the host
+}
+static unsigned stopWrites;
+static bool explicitStop,refuseNativeReturn;
+static unsigned char nativeRelease(void*) { return refuseNativeReturn ? 0 : 1; }
+static unsigned char pendingAsk(void*) { return 1; }
+static unsigned char refusedAsk(void*) { return 0; }
+static int modeMessage(HANDLE,unsigned what,DWORD,DWORD) { return refuseNativeReturn && what==0x65 ? 5 : 0; }
+static int stopDuringWrite(HANDLE,Header *header,unsigned) {
+    ++stopWrites;
+    if(stopWrites==1) {
+        if(explicitStop) { area->audio.halt(); area->stop=1; }
+        shared::hush(); area->status.now=0;
+    }
+    header->flags|=Done;
+    if(stopWrites>125) ours=0;
+    Sleep(10);
+    return 0;
+}
+static void audioStopTest() {
+    static shared::Area memory; area=&memory;
+    memory.status.magic=check::Magic; memory.status.live=1;
+    resources=media=(void*)1; deviceId=o_dev; mute=o_mute; ask=o_ask; stopped=o_stop; give=nativeRelease;
+    wOpen=p_open; wPrepare=wUnprepare=p_ok; wWrite=stopDuringWrite; wReset=wClose=p_ok1;
+    for(bool stop:{false,true}) {
+        explicitStop=stop; stopWrites=0; memory.status.now=1;
+        memory.stop=0; assert(memory.audio.resume());
+        memory.sound[0].start(48000,2,1,0); ours=1;
+        const unsigned before=asks;
+        refuseNativeReturn=true;
+        { AudioUse use(shared::AudioGate::Media); assert(use.held && playOn(4)); }
+        assert(stopWrites==1 && asks==before && memory.nativeBorrowed==Entertainment && !shared::audioQuiescent());
+        refuseNativeReturn=false; nativeReturnAt=0; retryNative();
+        assert(!ours && shared::audioQuiescent());
+    }
+    memory.stop=0; memory.audio.halt();
+    assert(!memory.audio.enter(shared::AudioGate::Media) && !memory.audio.enter(shared::AudioGate::Capture));
+    assert(memory.audio.resume() && memory.audio.enter(shared::AudioGate::Capture));
+    memory.audio.halt(); assert(!shared::audioQuiescent() && !memory.audio.resume());
+    memory.audio.leave(shared::AudioGate::Capture); assert(shared::audioQuiescent());
+    memory.audio.failed(); assert(!shared::audioQuiescent());
+    memory.audio.hostGone(); assert(!shared::audioQuiescent());
+    memory.audio.newHost(); assert(shared::audioQuiescent() && memory.audio.resume());
+    // The microphone's native loan and conversation mode also survive an
+    // unsuccessful return, including after all waveform buffers have closed.
+    message=modeMessage; assert(converse(10,true,16000)); giveMicInfo=nativeRelease;
+    noteNative(MicrophoneInfo); refuseNativeReturn=true;
+    assert(!converse(10,false,0) && !retryMicReturn());
+    assert(memory.micMode && memory.nativeBorrowed==MicrophoneInfo && !shared::audioQuiescent());
+    refuseNativeReturn=false; micReturnAt=0;
+    assert(converse(10,false,0) && retryMicReturn() && shared::audioQuiescent());
+    memory.status.now=1; memory.sound[0].start(48000,2,1,0);
+    ask=pendingAsk; assert(!request(1) && memory.nativeBorrowed==Entertainment);
+    ask=refusedAsk; assert(!request(1) && memory.nativeBorrowed==Entertainment);
+    returnNative(Entertainment); retryNative(); assert(shared::audioQuiescent());
+    puts("fallback output stops on disconnect and explicit stop, native loan and admission gate: OK");
+}
 static void lentTest(); static void mediaTest(); static void noticeTest(); static void navTest();
 int main(int n,char **v_) {
     setvbuf(stdout,0,_IONBF,0);
@@ -401,6 +493,8 @@ int main(int n,char **v_) {
     if(n>1 && !strcmp(v_[1],"handoff")) { handoffTest(); return 0; }
     if(n>1 && !strcmp(v_[1],"format")) { formatTest(); return 0; }
     if(n>1 && !strcmp(v_[1],"microphone")) { microphoneTest(); return 0; }
+    if(n>1 && !strcmp(v_[1],"audio-loans")) { audioLoansTest(); return 0; }
+    if(n>1 && !strcmp(v_[1],"audio-stop")) { audioStopTest(); return 0; }
     area=new shared::Area(); std::thread(player).detach(); std::thread(recorder).detach(); begin(); while(!area->soundReady) Sleep(10);
     if(n>1 && !strcmp(v_[1],"media")) mediaTest();
     if(n>1 && !strcmp(v_[1],"notice")) noticeTest();

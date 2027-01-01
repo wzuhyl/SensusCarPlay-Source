@@ -19,6 +19,7 @@ static bool refuse,silent,lost; static int first0;
 #include <signal.h>
 #include <fstream>
 #include <iterator>
+#include <memory>
 using Bytes=std::vector<unsigned char>;
 static std::recursive_mutex m; static std::string said,dir; static thread_local DWORD last; static std::map<std::wstring,Bytes> disk; static const std::wstring Data=L"\\HDD3\\Qt\\0x000000EB\\data\\";
 static const auto zero=std::chrono::steady_clock::now(); enum { Fast=10 };
@@ -54,7 +55,38 @@ BOOL WriteFile(HANDLE h,const void *p,DWORD n,DWORD *done,void*) { std::lock_gua
 DWORD GetFileSize(HANDLE h,DWORD*) { return (DWORD)disk[open_[h].name].size(); } BOOL FlushFileBuffers(HANDLE) { return 1; } DWORD SetFilePointer(HANDLE h,LONG d,LONG*,DWORD) { std::lock_guard<std::recursive_mutex> l(m); return (DWORD)(open_[h].at=(size_t)d); } BOOL DeleteFileW(const wchar_t *n) { disk.erase(n); return 1; } BOOL MoveFileW(const wchar_t *a,const wchar_t *b) { if(!disk.count(a) || disk.count(b)) return 0; disk[b]=disk[a]; disk.erase(a); return 1; } BOOL CreateDirectoryW(const wchar_t*,void*) { return 1; }
 static std::vector<std::wstring> listed_;
 HANDLE FindFirstFileW(const wchar_t *p,WIN32_FIND_DATAW *e) { if(std::wstring(p)==Data+L"*") { listed_.clear(); for(auto &f:disk) if(!f.first.compare(0,Data.size(),Data)) listed_.push_back(f.first.substr(Data.size())); if(listed_.empty()) return INVALID_HANDLE_VALUE; e->dwFileAttributes=0; wcscpy(e->cFileName,listed_.back().c_str()); return (HANDLE)6; } e->dwFileAttributes=16; wcscpy(e->cFileName,L"UH0"); return (HANDLE)5; } BOOL FindNextFileW(HANDLE h,WIN32_FIND_DATAW *e) { if(h==(HANDLE)6) { listed_.pop_back(); if(listed_.empty()) return 0; wcscpy(e->cFileName,listed_.back().c_str()); return 1; } if(!wcscmp(e->cFileName,L"UH1")) return 0; wcscpy(e->cFileName,L"UH1"); return 1; } BOOL FindClose(HANDLE) { return 1; }
-static std::vector<std::thread> workers; HANDLE CreateThread(void*,DWORD,DWORD(*f)(void*),void *a,DWORD,DWORD*) { workers.emplace_back(f,a); return (HANDLE)workers.size(); } DWORD WaitForSingleObject(HANDLE h,DWORD) { workers[(size_t)h-1].join(); return 0; }
+struct Worker { std::thread thread; std::atomic<bool> done{false}; };
+static std::vector<std::unique_ptr<Worker>> workers;
+static bool delayDisplay;
+static std::atomic<bool> displayWaiting,releaseDisplay;
+static std::atomic<unsigned> waitTimeouts;
+HANDLE CreateThread(void*,DWORD,DWORD(*f)(void*),void *a,DWORD,DWORD*) {
+    auto entry=std::make_unique<Worker>(); auto *worker=entry.get();
+    std::lock_guard<std::recursive_mutex> lock(m);
+    workers.push_back(std::move(entry));
+    worker->thread=std::thread([=] {
+        f(a);
+        if(delayDisplay && f==dim::run) {
+            while(!shared::area->stop) Sleep(20);
+            // Exercise the legacy shared-display export condition too.
+            dim::drawn=1; dim::own=0;
+            displayWaiting=true;
+            while(!releaseDisplay) Sleep(20);
+        }
+        worker->done=true;
+    });
+    return (HANDLE)worker;
+}
+DWORD WaitForSingleObject(HANDLE h,DWORD ms) {
+    auto *worker=(Worker*)h;
+    const unsigned began=GetTickCount();
+    while(!worker->done) {
+        if(GetTickCount()-began>=ms) { ++waitTimeouts; return 258; }
+        Sleep(10);
+    }
+    if(worker->thread.joinable()) worker->thread.join();
+    return 0;
+}
 HANDLE CreateMutexW(void*,BOOL,const wchar_t *name) {
     std::lock_guard<std::recursive_mutex> l(m);
     auto &count=mutexRefs[name]; last=count++ ? 183 : 0;
@@ -188,7 +220,7 @@ int main(int c,char **v) {
       disk[L1+L"navi_main.dll"+E].resize(8192); disk[L1+L"hmiparts.dll"+E][12288]=9; go();
       assert(libraries::kept==3 && disk[L1+L"navi_main.dll"+E]==w4 && disk[L1+L"hmiparts.dll"+E][12288]==9);
       // Already read, but not on the stick yet
-      disk[O1+L"navi_main.dll"+E]=Bytes(16384,5); disk.erase(L1+L"navi_main.dll"+E); go(); assert(libraries::kept==3 && disk[L1+L"navi_main.dll"+E]==Bytes(16384,5)); puts(said.substr(said.find("[libraries]")).c_str()); for(auto &t:workers) if(t.joinable()) t.join(); }
+      disk[O1+L"navi_main.dll"+E]=Bytes(16384,5); disk.erase(L1+L"navi_main.dll"+E); go(); assert(libraries::kept==3 && disk[L1+L"navi_main.dll"+E]==Bytes(16384,5)); puts(said.substr(said.find("[libraries]")).c_str()); for(auto &t:workers) if(t->thread.joinable()) t->thread.join(); }
     puts("OK"); return 0; }
     refuse=c>1 && !strcmp(v[1],"no"); silent=c>1 && !strcmp(v[1],"silent"); lost=c>1 && !strcmp(v[1],"lost");
     if(c>1 && !strcmp(v[1],"air")) {
@@ -209,10 +241,49 @@ int main(int c,char **v) {
         let("let in4 6 own ",first0,4); let("let in4 17 own ",first0+4,8); let("let out4 17 own ",first0+4,8); let("let out4 6 own ",52580,16); want.insert(want.end(),{"let in4 17 own 52596","let out4 17 own 52596","let out4 1 own 8"}); want.insert(want.end(),{"stop in6 6 own 7000","stop in4 6 own 7000"}); assert(rules==want);
         assert(s.step==check::StepDone && !s.problem && s.wall==1 && s.joined==1 && s.asked==200 && s.chip==1 && proof>1068 && !refs && !wallOpen && asks>20 && said.find("the phone is .1, port")!=said.npos); puts("OK"); return 0;
     }
+    delayDisplay=c>1 && !strcmp(v[1],"shutdown");
     signal(SIGPIPE,SIG_IGN); certificate=Bytes(908,0x30); phoneDoor=socket(AF_INET6,SOCK_STREAM,0); sockaddr_in6 a={}; a.sin6_family=AF_INET6; a.sin6_addr=in6addr_loopback; assert(!bind(phoneDoor,(sockaddr*)&a,28) && !listen(phoneDoor,3)); socklen_t k=28; getsockname(phoneDoor,(sockaddr*)&a,&k); phonePort=ntohs(a.sin6_port);
     if(lost) { close(phoneDoor); phoneDoor=socket(AF_INET,SOCK_STREAM,0); sockaddr_in f={}; f.sin_family=AF_INET; f.sin_addr.s_addr=htonl(INADDR_LOOPBACK); assert(!bind(phoneDoor,(sockaddr*)&f,16) && !listen(phoneDoor,3)); k=16; getsockname(phoneDoor,(sockaddr*)&f,&k); phonePort=ntohs(f.sin_port); }
     disk[Data+L"odbiornik.txt"]=Bytes(5,1); disk[Data+L"odbiornik-1.txt"]=Bytes(6,1); disk[Data+L"odbiornik-3.txt"]=Bytes(7,1);
-    std::thread stopper([]{ Sleep(silent?100000:40000); while(!shared::area) Sleep(10); shared::area->stop=1; }); std::thread p(phoneThread); assert(!ihu_main()); stopper.join(); if(silent) p.detach(); else p.join(); puts(said.c_str()); check::Status s=shared::area->status;
+    std::thread observer;
+    if(delayDisplay) observer=std::thread([] {
+        while(!shared::area || !shared::area->status.joined) Sleep(20);
+        runlock::Guard audio;
+        assert(audio.open(appid::AudioMutex)==runlock::Ready);
+        assert(shared::area->audio.enter(shared::AudioGate::Media));
+        __atomic_store_n(&shared::area->nativeBorrowed,1u,__ATOMIC_RELEASE);
+        while(!displayWaiting || shared::area->status.step!=check::StepStopping) Sleep(20);
+        auto stillStopping=[] {
+            assert(shared::area->status.step==check::StepStopping && shared::area->status.problem==check::CleanupPending);
+            runlock::Guard fork;
+            assert(fork.open(appid::ReceiverMutex,appid::ReceiverGuard)==runlock::LocalBusy);
+            HANDLE original=CreateMutexW(0,FALSE,appid::ReceiverGuard);
+            assert(original && GetLastError()==183); CloseHandle(original);
+        };
+        Sleep(4200); stillStopping(); assert(waitTimeouts>0);
+        releaseDisplay=true;
+        // The display has returned, but neither receiver mutex may be released
+        // until host-side WaveOut and its native loan are both returned.
+        for(;;) {
+            { std::lock_guard<std::recursive_mutex> lock(m);
+              if(said.find("waiting for the host to return its sound")!=said.npos) break; }
+            Sleep(50);
+        }
+        stillStopping();
+        shared::area->audio.leave(shared::AudioGate::Media);
+        Sleep(1200); stillStopping();
+        __atomic_store_n(&shared::area->nativeBorrowed,0u,__ATOMIC_RELEASE);
+    });
+    std::thread stopper([]{ Sleep(silent?100000:40000); while(!shared::area) Sleep(10); shared::area->stop=1; });
+    std::thread p(phoneThread); assert(!ihu_main()); stopper.join();
+    if(observer.joinable()) observer.join();
+    if(silent) p.detach(); else p.join(); puts(said.c_str()); check::Status s=shared::area->status;
+    if(delayDisplay) {
+        assert(displayWaiting && releaseDisplay && mutexRefs.empty() && shared::audioQuiescent());
+        assert(s.ms>=47000 && said.find("still waiting for driver display")!=said.npos);
+        assert(said.find("[programs]")==said.npos);
+        for(const auto &f:disk) assert(f.first.find(L"Navi-pamiec.bin")==f.first.npos && f.first.find(L"navi_main.dll")==f.first.npos);
+    }
     
     if(!lost) assert(said.find("our receiver, card 10000007, port 7000: deviceid features=0x1,0x2 secret srcvers=280.33.12.2")!=said.npos && said.find("the other receiver")!=said.npos && said.find("0C:0D")==said.npos && said.find("rivate")==said.npos && !memcmp(finder::factory,"\xaa\xbb\x0c\x0d\x0e\x0f",6));
     assert(disk[Data+L"odbiornik-1.txt"].size()==5 && disk[Data+L"odbiornik-2.txt"].size()==6 && !disk.count(L"\\none") && disk.count(Data+L"odbiornik-3.txt")==0);

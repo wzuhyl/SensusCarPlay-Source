@@ -86,7 +86,8 @@ static void answered(const u8 *m,U n) {
         if(now==2 && mode!=2) onSince=mode<0 ? t-60000 : t;
         mode=now;
         if(now==2) refused=0;
-        if(now!=2 && restoring && restore && (offAsked || t-switchAt>=2000)) restore=0;
+        if(now!=2 && restoring && restore && !__atomic_load_n(&asking,__ATOMIC_ACQUIRE) && (offAsked || t-switchAt>=2000))
+            __atomic_store_n(&restore,0u,__ATOMIC_RELEASE);
     } else if(command==Name) {
         static char a[34],b[66]; static bool told;
         if(!good || size<0x70) { if(!told) ihu_log(L"[hotspot] its name is not told: result %d, kind %x, %u bytes",(int)word(m+10),word(m+26),size); told=true; return; }
@@ -171,18 +172,19 @@ static void step() {
     const U t=GetTickCount();
     if(!began) began=t|1;
     if(!opened && !useless) opened=openBox();
-    if(restore && !restoring) { restoring=true; modeAt=0; }
-    if(restoring && restore && !switched) restore=0;
+    if(__atomic_load_n(&restore,__ATOMIC_ACQUIRE) && !restoring) { restoring=true; modeAt=0; }
+    if(restoring && restore && !switched) __atomic_store_n(&restore,0u,__ATOMIC_RELEASE);
+    if(restoring && !restore) { Sleep(100); return; }
     if(opened && !__atomic_load_n(&asking,__ATOMIC_ACQUIRE)) {
         int q=-1;
         if(restoring) {
-            if(restore && switched && mode==2 && !offAsked) { q=3; offAsked=1; switchAt=t; modeAt=0; }
+            if(restore && switched && mode==2 && (!offAsked || t-switchAt>=3000)) { q=3; offAsked=1; switchAt=t; modeAt=0; }
         } else if(mode==0 && switches<2 && (!switches || t-switchAt>15000)) { q=2; switched=1; ++switches; switchAt=t; modeAt=t-1000; }
         else if(mode==1 && !kept) { kept=1; ihu_log(L"[hotspot] the car's Wi-Fi is in a network: the hotspot is left off"); }
         if(q<0 && (!modeAt || (int)(t-modeAt)>(restoring ? 1000 : mode==2 ? 10000 : 2000))) { q=1; modeAt=t|1; }
-        if(q<0 && (!nameAt || (int)(t-nameAt)>5000)) { q=0; nameAt=t|1; }
+        if(q<0 && !restoring && (!nameAt || (int)(t-nameAt)>5000)) { q=0; nameAt=t|1; }
         // Last, when all that is needed is there: a question that is never answered would hold up the others
-        if(q<0 && known && mode==2 && reads<Mores && (!readAt || (int)(t-readAt)>1000)) { q=(int)(Read+reads++); readAt=t|1; }
+        if(q<0 && !restoring && known && mode==2 && reads<Mores && (!readAt || (int)(t-readAt)>1000)) { q=(int)(Read+reads++); readAt=t|1; }
         if(q>=0) { asking=1; question=(U)q; HANDLE h=CreateThread(0,0,ask,0,0,0); if(h) CloseHandle(h); else asking=0; }
     }
     if(switches==2 && mode!=2 && t-switchAt>15000 && !refused) { refused=1; ihu_log(L"[hotspot] the car does not switch it on"); }
@@ -193,7 +195,14 @@ static void step() {
     } else Sleep(100);
     if(!known) overhear();
 }
-static DWORD run(void*) { while(!over) step(); return 0; }
+static DWORD run(void*) {
+    while(!over) {
+        step();
+        if(restoring && !restore && !__atomic_load_n(&asking,__ATOMIC_ACQUIRE)) break;
+    }
+    while(__atomic_load_n(&asking,__ATOMIC_ACQUIRE)) Sleep(100);
+    return 0;
+}
 // Name and password are known and it is on the air, or nobody can say whether
 static bool ready() {
     if(!__atomic_load_n(&known,__ATOMIC_ACQUIRE)) return false;

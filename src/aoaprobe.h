@@ -1,5 +1,6 @@
 #pragma once
 #include "appid.h"
+#include "worker.h"
 /* Android Open Accessory probe for the IHU.
  *
  * Tries whether the unit's own USB driver (aoap.dll, device "AOA1:") can switch
@@ -30,11 +31,13 @@ static volatile unsigned mode;           // 0 passive probe, 1 CarLife 4.1 sessi
 static wchar_t logPath[330];
 static HANDLE aoa = INVALID_HANDLE_VALUE;
 static HANDLE evt[3] = {0,0,0};
+static HANDLE eventThread;
+static unsigned listenStop;
 static volatile int answer = -1;
 static volatile unsigned attaches, datas;
 static aoadev g_phone;
 
-static void record(const wchar_t *s) {
+static __attribute__((noinline)) void record(const wchar_t *s) {
   ihu_log(L"%s", s);
   if(!logPath[0]) return;
   // 1.0.17: 0x00000004u (FILE_APPEND_DATA) is not a valid access for WinCE CreateFileW: the
@@ -54,7 +57,14 @@ static void record(const wchar_t *s) {
   FlushFileBuffers(f);
   CloseHandle(f);
 }
-#define AOA(...) do { wchar_t _a[1000]; wsprintfW(_a, __VA_ARGS__); aoaprobe::record(_a); } while(0)
+// Keep formatting in a separate, bounded frame. The probe and event worker
+// may both log, so the scratch area belongs to the current call.
+template<class... Args> static __attribute__((noinline)) void log(const wchar_t *format,Args... args) {
+  wchar_t line[1000];
+  wsprintfW(line,format,args...);
+  record(line);
+}
+#define AOA(...) aoaprobe::log(__VA_ARGS__)
 
 static void hexdump(const unsigned char *p, unsigned n) {
   static const wchar_t d[] = L"0123456789abcdef";
@@ -73,7 +83,7 @@ static void hexdump(const unsigned char *p, unsigned n) {
 static carlife::Session cl;
 static carlife::Assembler clAs;
 static unsigned clStart, clTxCmd, clRxCmd, clVideo, clAudio, clBytesIn;
-static volatile int clReadStop, clReadDone, clReadErrs;
+static volatile int clReadStop, clReadErrs;
 static HANDLE clReaderThread;
 
 static void clLog(void *, const char *line) {
@@ -142,7 +152,7 @@ static void clOnFrame(void *, unsigned port, unsigned type, carlife::u32, const 
    a write's 3 s timeout cannot starve incoming frames of the handshake. */
 static DWORD __stdcall clReader(void *) {
   static unsigned char rb[16384];
-  while(!clReadStop) {
+  while(!__atomic_load_n(&clReadStop,__ATOMIC_ACQUIRE)) {
     DWORD got = 0; SetLastError(0);
     BOOL ok = ReadFile(aoa, rb, sizeof rb, &got, 0);
     DWORD e = GetLastError();
@@ -154,7 +164,6 @@ static DWORD __stdcall clReader(void *) {
     }
     cl.tick((unsigned long)(GetTickCount() - clStart));
   }
-  clReadDone = 1;
   return 0;
 }
 
@@ -302,8 +311,9 @@ static int resetPort(int at) {
 }
 
 static DWORD __stdcall listen(void *) {
-  for(;;) {
+  while(!__atomic_load_n(&listenStop,__ATOMIC_ACQUIRE)) {
     DWORD k = WaitForMultipleObjects(3, evt, 0, 500);
+    if(__atomic_load_n(&listenStop,__ATOMIC_ACQUIRE)) break;
     if(k == 0) { attaches++; AOA(L"[aoa] driver event: device attach (#%u)", attaches); }
     else if(k == 1) { datas++; AOA(L"[aoa] driver event: data received (#%u)", datas); }
     else if(k == 2) {
@@ -321,9 +331,7 @@ static DWORD __stdcall listen(void *) {
 }
 
 static void startListen() {
-  static bool started = false;
-  if(started) return;
-  started = true;
+  __atomic_store_n(&listenStop,0u,__ATOMIC_RELEASE);
   evt[0] = CreateEventW(0, 0, 0, L"AOA_DEVICEATTACH_EVENT"); DWORD e0 = GetLastError();
   evt[1] = CreateEventW(0, 0, 0, L"AOA_DATA_RECV_EVENT"); DWORD e1 = GetLastError();
   evt[2] = CreateEventW(0, 0, 0, L"AOA_AOAPCMD_COMPLETE_EVENT"); DWORD e2 = GetLastError();
@@ -332,7 +340,11 @@ static void startListen() {
     for(int i = 0; i < 3; i++) if(evt[i]) { CloseHandle(evt[i]); evt[i] = 0; }
     return;
   }
-  CreateThread(0, 0, listen, 0, 0, 0);
+  eventThread = CreateThread(0, 0, listen, 0, 0, 0);
+  if(!eventThread) {
+    AOA(L"[aoa] event listener did not start, err=%u",GetLastError());
+    for(auto &e:evt) { CloseHandle(e); e=0; }
+  }
 }
 
 static int awaitAccessory(DWORD ms, const found *p) {
@@ -363,21 +375,20 @@ static int awaitAccessory(DWORD ms, const found *p) {
   return 0;
 }
 
-static DWORD __stdcall work(void *) {
+static unsigned probe() {
   stage = 0;
     AOA(L"[aoa] ==== probe start (" APP_NAME_W L" 1.0.34-beta-cn) ====");
   open_aoa();
   listDevices();
   if(aoa == INVALID_HANDLE_VALUE) {
-    stage = 5; state = Failed;
     AOA(L"[aoa] RESULT: FAILED: AOA1: cannot be opened: the unit's AOA driver is missing or refused");
-    return 0;
+    return Failed;
   }
   startListen();
   {
     int n = listedNow();
     AOA(L"[aoa] at start: CONNECTED=%d, driver list has %d phone(s)", connected(), n);
-    aoadev list[20];
+    static aoadev list[20];                             // one probe owns this 15 KiB driver buffer
     regList(list, 20);
   }
 
@@ -398,9 +409,8 @@ static DWORD __stdcall work(void *) {
     Sleep(400);
   }
   if(!p.there && !connected()) {
-    stage = 5; state = Failed;
     AOA(L"[aoa] RESULT: FAILED: no phone found within 60 s (plug the Android phone into the unit's USB socket)");
-    return 0;
+    return Failed;
   }
 
   if(!connected()) {
@@ -446,9 +456,8 @@ static DWORD __stdcall work(void *) {
   }
 
   if(!connected()) {
-    stage = 5; state = Failed;
     AOA(L"[aoa] RESULT: FAILED: the phone did NOT become an accessory (CONNECTED=%d, driver answer=%d). answer=-1: the driver did not ask the phone to switch; check that this is the USB socket the car's Android Auto uses and that the phone/ROM is supported.", connected(), answer);
-    return 0;
+    return Failed;
   }
 
   stage = 4;
@@ -474,17 +483,15 @@ static DWORD __stdcall work(void *) {
     cl.send = &clSend; cl.sendCtx = 0; cl.log = &clLog; cl.logCtx = 0;
     clAs.reset();
     clStart = GetTickCount(); clTxCmd = clRxCmd = clVideo = clAudio = clBytesIn = 0;
-    clReadStop = clReadDone = clReadErrs = 0;
+    __atomic_store_n(&clReadStop,0,__ATOMIC_RELEASE); clReadErrs=0;
     clReaderThread = CreateThread(0, 0, clReader, 0, 0, 0);
     if(!clReaderThread) AOA(L"[cl] reader thread did not start, err=%u", GetLastError());
     cl.begin(0);
     DWORD t0 = GetTickCount();
     if(clReaderThread) {
       while((DWORD)(GetTickCount() - t0) < 120000 && connected() && !cl.failed) Sleep(10);
-      clReadStop = 1;
-      for(int i = 0; i < 300 && !clReadDone; i++) Sleep(10);
-      if(!clReadDone) AOA(L"[cl] reader thread still in ReadFile after 3 s; it will return on the next 100 ms timeout");
-      CloseHandle(clReaderThread); clReaderThread = 0;
+      __atomic_store_n(&clReadStop,1,__ATOMIC_RELEASE);
+      worker::join(clReaderThread,L"CarLife reader");
     } else {
       static unsigned char rbuf[8192]; DWORD t0b = GetTickCount();
       while((DWORD)(GetTickCount() - t0b) < 120000 && connected() && !cl.failed) {
@@ -504,14 +511,12 @@ static DWORD __stdcall work(void *) {
           cl.failed ? 1 : 0, ew, cl.matched ? 1 : 0, cl.admitted ? 1 : 0, cl.aes_seed_accepted ? 1 : 0,
           cl.ready ? 1 : 0, cl.streaming ? 1 : 0, clTxCmd, clRxCmd, clVideo, clAudio, clBytesIn, clAs.resyncs, clAs.badFrames);
       if(cl.failed) {
-        stage = 5; state = Failed;
         AOA(L"[aoa] RESULT: FAILED: CarLife session: %s", ew);
-        return 0;
+        return Failed;
       }
     }
-    stage = 5; state = Done;
     AOA(L"[aoa] RESULT: %s", cl.streaming ? L"SUCCESS: CarLife handshake complete, video streaming started" : L"PARTIAL: CarLife handshake did not reach video (phone must have CarLife mode/permissions and stay in foreground)");
-    return 0;
+    return Done;
   }
   /* connected: passive read for 30 s, no handshake is sent */
   AOA(L"[aoa] phone is an accessory; reading passively for 30 s (no protocol handshake will be sent)");
@@ -550,12 +555,32 @@ static DWORD __stdcall work(void *) {
   }
   AOA(L"[aoa] read phase done: %u reads, %u bytes; CONNECTED=%d; driver answer=%d", reads, total, connected(), answer);
   AOA(L"[aoa] RESULT: SUCCESS: the phone entered accessory mode through the unit's driver (AOA1: CONNECTED=1)");
-  stage = 5; state = Done;
+  return Done;
+}
+
+static DWORD __stdcall work(void *) {
+  unsigned result=Failed;
+  {
+    // The radio can launch its receiver without going through the current
+    // window. Share the same hardware locks for the lifetime of this probe.
+    runlock::Guard receiver,bluetooth;
+    if(receiver.open(appid::ReceiverMutex,appid::ReceiverGuard)==runlock::Ready &&
+       bluetooth.open(appid::BluetoothMutex,appid::BluetoothGuard)==runlock::Ready) {
+      result=probe();
+      stage=5;
+      __atomic_store_n(&listenStop,1u,__ATOMIC_RELEASE);
+      worker::join(eventThread,L"AOA event listener");
+      for(auto &e:evt) if(e) { CloseHandle(e); e=0; }
+      if(aoa!=INVALID_HANDLE_VALUE) { CloseHandle(aoa); aoa=INVALID_HANDLE_VALUE; }
+    } else AOA(L"[aoa] another receiver or wireless helper still owns the hardware");
+  }
+  stage=5;
+  __atomic_store_n(&state,result,__ATOMIC_RELEASE);
   return 0;
 }
 
 static void start(const wchar_t *base, int carlifeMode = 0) {
-  if(state == Running) return;
+  if(__atomic_load_n(&state,__ATOMIC_ACQUIRE)==Running) return;
   mode = carlifeMode ? 1 : 0;
   wsprintfW(logPath, L"%sdata\\aoaprobe.txt", base);
   {                                                  // keep the last report until it can be carried to the stick
@@ -566,10 +591,11 @@ static void start(const wchar_t *base, int carlifeMode = 0) {
   HANDLE f = CreateFileW(logPath, GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
   if(f != INVALID_HANDLE_VALUE) CloseHandle(f);
   answer = -1; attaches = 0; datas = 0; stage = 0;
-  state = Running;
-  if(!CreateThread(0, 0, work, 0, 0, 0)) {
-    state = Failed; stage = 5;
+  __atomic_store_n(&state,(unsigned)Running,__ATOMIC_RELEASE);
+  if(HANDLE thread=CreateThread(0, 0, work, 0, 0, 0)) CloseHandle(thread);
+  else {
     AOA(L"[aoa] probe thread did not start, err=%u", GetLastError());
+    stage=5; __atomic_store_n(&state,(unsigned)Failed,__ATOMIC_RELEASE);
   }
 }
 }

@@ -8,6 +8,7 @@ static unsigned begun;
 #define ihu_log(text,...) ihu_log(L"%u " text,GetTickCount()-begun,##__VA_ARGS__)
 #include "boot.h"
 #include "runlock.h"
+#include "worker.h"
 #include "night.h"
 static wchar_t base[260];                                 // the folder above the receiver's own (for the settings files)
 #include "session.h"
@@ -103,6 +104,31 @@ static unsigned openWall() {
     return e;
 }
 static bool early() { return GetTickCount()<180000; }
+static void stoppingStatus(bool delayed) {
+    status.step=StepStopping;
+    status.now=0; status.ms=GetTickCount()-begun;
+    if(delayed && !status.problem) status.problem=CleanupPending;
+    if(shared::area) { shared::area->source=quiet::source; shared::area->status=status; }
+}
+static void drainAudio() {
+    shared::area->audio.halt();
+    shared::area->stop=1;
+    shared::hush();
+    const unsigned beganWait=GetTickCount();
+    bool told=false;
+    while(!shared::audioQuiescent()) {
+        {
+            runlock::Guard host;
+            if(host.open(appid::AudioMutex)==runlock::Ready) shared::area->audio.hostGone();
+        }
+        if(shared::audioQuiescent()) break;
+        const bool delayed=GetTickCount()-beganWait>=3000;
+        stoppingStatus(delayed);
+        if(delayed && !told) { ihu_log(L"[receiver] waiting for the host to return its sound and microphone"); told=true; }
+        Sleep(100);
+    }
+    if(status.problem==CleanupPending) status.problem=0;
+}
 static int work(bool byRadio) {
     static wchar_t file[320];
     touchStack(10);
@@ -137,7 +163,16 @@ static int work(bool byRadio) {
     unsigned looked=begun,nowAt=0;
     status.magic=Magic; status.run=begun; status.step=StepStart;
     if(!shared::open()) status.problem=5;
-    else { shared::clear(); shared::hush(); shared::area->stop=shared::area->wantMain=shared::area->calls=shared::area->source=shared::area->routed=shared::area->routeKnown=shared::area->asked=shared::area->opened=shared::area->reloaded=0; shared::area->status=status; sock::four=shared::area->air.on!=0; }
+    else {
+        // A previous receiver can have died with the host still playing.
+        // Close audio admission before replacing its shared stream state.
+        drainAudio();
+        shared::clear(); shared::hush();
+        shared::area->wantMain=shared::area->calls=shared::area->source=shared::area->routed=shared::area->routeKnown=shared::area->asked=shared::area->opened=shared::area->reloaded=0;
+        while(!shared::area->audio.resume()) drainAudio();
+        __atomic_store_n(&shared::area->stop,0u,__ATOMIC_RELEASE);
+        status.step=StepStart; shared::area->status=status; sock::four=shared::area->air.on!=0;
+    }
     if(sock::four) ihu_log(L"[receiver] without a cable");
     if(status.problem) ;
     else if(!sock::start()) status.problem=1;
@@ -194,11 +229,16 @@ static int work(bool byRadio) {
             if(session::letGo) { session::letGo=0; release::asked=1; }
             if(session::carWanted) { session::carWanted=0; __atomic_store_n(&shared::area->wentHome,shared::area->wentHome+1,__ATOMIC_RELEASE); ihu_log(L"[control] the car's icon was touched: back to the app's page"); }
             shared::area->source=quiet::source;
-            // Stop keeping the last map alive after its decoder has given up.
-            if(session::screen[1].ready && !hw::ended.get()) dim::lastAt.put(session::heard);
+            // Keep the plane only with its own video activity and actual
+            // presentation progress. A living main/audio connection is not evidence.
+            if(!hw::ended.get() && !dim::finished && !dim::code) {
+                const unsigned presented=dim::presented.get();
+                session::watchMapPresentation(dim::presentedEpoch.get(),presented,t);
+                if(session::screen[1].ready) dim::lastAt.put(session::screen[1].activityAt);
+            }
             status.step=status.now ? StepLive : status.joined ? StepJoined : status.phone ? StepPhone : StepWait;
             status.ms=t-begun;
-            status.decoded=hw::motion.decoded.get(); status.decoder=hw::ended.get(); status.drawn=dim::drawn; status.display=dim::code;
+            status.decoded=hw::motion.decoded.get(); status.decoder=hw::ended.get(); status.drawn=dim::drawn; status.display=dim::code ? dim::code : session::mapStalled ? StaleMap : 0;
             shared::area->status=status;
             // The phone has gone: stay ready for a minute, so that a pulled cable or a phone that wakes
             // up again connects by itself instead of leaving the radio with an error.
@@ -209,27 +249,28 @@ static int work(bool byRadio) {
             }
         }
         if(!leave) ihu_log(L"[receiver] stopped by the %s",ending ? L"radio" : L"app");
-        finder::stop=call::stop=over=1; route::over=1; quiet::shown=0; wheel::over=present::over=1;
-        session::finish();
-        // The app is told at once that the picture is gone, while the old receiver gives its resources back.
-        status.now=0; status.ms=GetTickCount()-begun;
-        if(shared::area) shared::area->status=status;
+        shared::area->audio.halt(); shared::area->stop=1;
+        finder::stop=call::stop=over=1; route::over=1; quiet::wanted=quiet::shown=0; wheel::over=present::over=1; present::wanted=0;
+        plane::stop=1;
         if(!dim::finished) dim::finished=1;
-        // Closing is bounded: a stuck HMI call must not keep the old receiver's mutex (and the driver's retry) waiting.
-        const DWORD stopAt=GetTickCount()+3000;
-        auto left=[&]() -> DWORD { const DWORD n=stopAt-GetTickCount(); return (int)n>0 ? n : 0; };
-        // The radio gets its source back while quiet.h still tells which one plays.
-        if(way) { const DWORD until=GetTickCount()+1200; while(left() && (int)(until-GetTickCount())>0 && WaitForSingleObject(way,50)) shared::area->source=quiet::source; CloseHandle(way); }
-        if(listen) { const DWORD w=left(); WaitForSingleObject(listen,w>400?400:w); CloseHandle(listen); }
-        if(told) { const DWORD w=left(); if(WaitForSingleObject(told,w>600?600:w)) ihu_log(L"[present] the radio does not answer"); CloseHandle(told); }
+        stoppingStatus(false);
+        session::finish();
+        shared::hush();
+        // All these workers have been told to stop. The driver display may
+        // still read our pixmaps, and route needs quiet's source observations.
+        // Keep both receiver mutexes and publish stop progress until each has
+        // actually finished. A UI reconnect can time out independently.
+        worker::join(thread[2],L"driver display",stoppingStatus);
+        drainAudio();
+        worker::join(way,L"audio source",stoppingStatus);
+        worker::join(listen,L"wheel",stoppingStatus);
+        worker::join(told,L"HMI",stoppingStatus);
+        worker::join(thread[1],L"map decoder",stoppingStatus);
+        worker::join(thread[0],L"phone discovery",stoppingStatus);
         __atomic_store_n(&quiet::over,1,__ATOMIC_RELEASE);
-        // The display first: it is wiped before anything else goes.
-        for(int i=3;i>=0;i--) if(thread[i]) {
-            const DWORD w=left();
-            if(!w || WaitForSingleObject(thread[i],w>500?500:w)) ihu_log(L"[receiver] thread %d does not end",i);
-            CloseHandle(thread[i]);
-        }
+        worker::join(thread[3],L"original CarPlay",stoppingStatus);
         wall::close();
+        if(status.problem==CleanupPending) status.problem=0;
     }
     ihu_log(L"[receiver] end: problem %u, wall %x, shown %x, phone %u, asked %u, joined %u, paired %u, verified %u, chip %x",
             status.problem,status.wall,status.shown,status.phone,status.asked,status.joined,status.paired,status.verified,status.chip);
@@ -238,12 +279,9 @@ static int work(bool byRadio) {
     ihu_log(L"[receiver] map: decoded %u, decoder %x, drawn %u, display %u, dropped %u",status.decoded,status.decoder,status.drawn,status.display,session::flow.dropped);
     live::finish();                                       // the whole report follows
     status.exported=stick::run(base);
-    if(status.exported==1 && shared::area && status.drawn && !dim::own) {
-        status.saving=1; shared::area->status=status;
-        programs::save(stick::folder,[]{ status.ms=GetTickCount()-begun; shared::area->status=status; });
-        status.saving=0;
-        stick::run(base);
-    }
+    // Ordinary stop/export is for logs only, including when the shared map
+    // plane was used. Program and memory copies require the engineering action.
+    status.ms=GetTickCount()-begun;
     status.step=StepDone;
     if(shared::area) shared::area->status=status;
     return 0;
@@ -300,7 +338,8 @@ extern "C" int ihu_main(void) {
     ending=1;
     if(may && shared::area) { shared::area->serving=0; shared::area->stop=1; }
     ihu_log(L"[service] the radio has ended the service: the receiver goes");
-    for(int i=0;i<2;i++) if(thread[i]) { if(WaitForSingleObject(thread[i],30000)) ihu_log(L"[service] thread %d does not end",i); CloseHandle(thread[i]); }
+    worker::join(thread[0],L"receiver service");
+    worker::join(thread[1],L"service monitor");
     if(may && shared::area) shared::area->serving=0;
     ihu_log_end();
     return 0;

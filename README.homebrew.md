@@ -4,7 +4,7 @@ An independent CarPlay receiver for Volvo Sensus IHU 3.2 with CarPlay on the cen
 
 Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
 
-This fork also isolates microphone capture across sessions, stops capture after an unsafe driver cleanup, bounds startup and stream recovery, protects the instrument renderer's frame, and retries the separate navigation output after its cooldown. Relative zoom steps require a numbered reply. Whole-screen and tile layouts can be confirmed by a newly rendered frame.
+This fork also isolates microphone capture across sessions, stops capture after an unsafe driver cleanup, bounds startup and stream recovery, protects the instrument renderer's frame, and retries the separate navigation output after its cooldown. Relative zoom steps require a numbered reply. Whole-screen and tile layouts can be confirmed by a newly rendered frame. It checks instrument video traffic and new rendered pictures independently, retains the vehicle resource locks until cleanup is confirmed, and retries refused audio releases. Normal stop exports application reports only. The screen-program copy action is available in engineering mode.
 
 ## iPhone 连不上时
 

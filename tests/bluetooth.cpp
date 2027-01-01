@@ -135,7 +135,8 @@ int main() {
     wait(8000); assert((extra==std::vector<int>{0x402,0x30a,0x30f}) && hotspot::ready()); wait(20000); assert(extra.size()==3);
     hotspot::restore=1; wait(3000); assert(!hotspot::restore && wifi==2 && !toldOff); // already on before the test
     fresh(0,0); wait(1500); assert(toldOn==1 && !hotspot::ready()); wait(8000); assert(hotspot::ready() && toldOn==1 && hotspot::state()==1);
-    hotspot::restore=1; wait(4000); assert(!hotspot::restore && wifi==0 && toldOff==1);
+    refuses=1; hotspot::restore=1; wait(1500); assert(hotspot::restore && wifi==2 && toldOff==1);
+    refuses=0; wait(4000); assert(!hotspot::restore && wifi==0 && toldOff==2);
     wait(20000); assert(toldOn==1 && wifi==0); // do not turn it on again during cleanup
     fresh(1,1); wait(40000); assert(!toldOn && !hotspot::ready() && wifi==1); // leave the car's Wi-Fi network alone
     fresh(0,1); wait(40000); assert(toldOn==2 && !hotspot::ready() && hotspot::state()==3); wifi=2; wait(8000); assert(hotspot::ready());      // by hand, later

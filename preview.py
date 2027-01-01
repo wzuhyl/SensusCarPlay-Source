@@ -484,6 +484,13 @@ assert root.property('homeChip') == '等待重连', root.property('homeChip')
 assert '重新插好' in root.property('homeDesc'), root.property('homeDesc')
 assert root.property('homeButtonText') == '重新连接', root.property('homeButtonText')
 calls.clear(); press('homeButton'); assert calls == [1], calls
+# A receiver that still owns vehicle resources must keep reconnect disabled.
+root.setProperty('step', 7); root.setProperty('problem', 7); QTest.qWait(30)
+assert root.property('restoringResources') and root.property('homeTitle') == '正在恢复原车资源'
+assert '请停车重启车机' in root.property('homeDesc')
+assert root.property('homeButtonText') == '正在停止'
+calls.clear(); press('homeButton'); assert not calls, calls
+root.setProperty('step', 6); root.setProperty('problem', 0)
 # receiver ended: reconnect button and guide
 root.setProperty('running', 2); root.setProperty('live', 1); QTest.qWait(30)
 assert root.property('homeTitle') == '已断开', root.property('homeTitle')

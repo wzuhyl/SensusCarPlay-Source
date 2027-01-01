@@ -34,15 +34,17 @@ def compile_one(f):
 with ThreadPoolExecutor(8) as pool:
     objects = list(pool.map(compile_one, sources))
 obj = str(out/'main.o')
+# The WinCE toolchain has no stack probe; a large frame can skip its guard page.
+stack_flags = ['-Wframe-larger-than=3900', '-Werror=frame-larger-than']
 subprocess.check_call(tc.cxx + tc.cflags + tc.cxxflags +
-                      ['-I', str(shared), '-I', str(br/'inc'), '-I', str(br/'src'),
+                      stack_flags + ['-I', str(shared), '-I', str(br/'inc'), '-I', str(br/'src'),
                        '-I', str(ihu/'libc'), '-c', 'src/main.cpp', '-o', obj])
 exe = tc.link(app['ViewProcess'],[obj]+objects,['coredll','qt'])
 helper = str(out/'receiver.o')
-subprocess.check_call(tc.cxx+tc.cflags+tc.cxxflags+['-Wall','-Wframe-larger-than=3900','-c','src/receiver.cpp','-o',helper])
+subprocess.check_call(tc.cxx+tc.cflags+tc.cxxflags+stack_flags+['-Wall','-c','src/receiver.cpp','-o',helper])
 helper = tc.link(app['SleepingService'],[helper]+objects,['coredll'])
 tester = str(out/'bluetooth.o')
-subprocess.check_call(tc.cxx+tc.cflags+tc.cxxflags+['-Wall','-Wframe-larger-than=3900','-c','src/bluetooth.cpp','-o',tester])
+subprocess.check_call(tc.cxx+tc.cflags+tc.cxxflags+stack_flags+['-Wall','-c','src/bluetooth.cpp','-o',tester])
 tester = tc.link(app['BluetoothProcess'],[tester],['coredll'])
 sys.path.insert(0,str(root))
 import icon

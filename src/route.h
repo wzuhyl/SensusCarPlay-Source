@@ -45,15 +45,21 @@ static bool reached(unsigned source,unsigned ms) {
     ihu_log(L"[route] after %u ms the source is %x",GetTickCount()-t,number());
     return good;
 }
-static void back() {
-    if(before && number()==CarPlay && ask(before)) reached(before,1500);
+static bool back() {
+    if(before && number()==CarPlay && (!ask(before) || !reached(before,1500))) {
+        // Keep the saved source until restored, unless the driver chose a
+        // different source while we were waiting.
+        if(number()==CarPlay) return false;
+    }
     before=0;
+    return true;
 }
 static DWORD run(void*) {
     unsigned seen=session::played,failed=0,gone=0,again=shared::area->regain;
     if(!library()) return 1;
     while(!over) {
         Sleep(50);
+        if(over) break;
         // Without knowing what plays nothing is asked for.
         __atomic_store_n(&shared::area->routed,quiet::source && failed<2 ? 1u : 0u,__ATOMIC_RELEASE);
         // Published after routed: a reader that sees a known source must also see whether we may ask for CarPlay.
@@ -66,9 +72,13 @@ static DWORD run(void*) {
             if(failed<2 && number()!=CarPlay) {
                 const unsigned old=number();
                 __atomic_store_n(&shared::area->asked,GetTickCount()|1,__ATOMIC_RELEASE);
-                if(ask(CarPlay) && reached(CarPlay,Patience)) { before=old; failed=0; } else ++failed;
+                if(ask(CarPlay)) {
+                    before=old;                          // an accepted request can take effect after its reply times out
+                    if(reached(CarPlay,Patience)) failed=0; else ++failed;
+                } else ++failed;
             }
         }
+        if(over) break;
         // The radio has given the sound away while it opened our app: that was not the driver (voice.h)
         const unsigned back_=__atomic_load_n(&shared::area->regain,__ATOMIC_ACQUIRE);
         if(again!=back_) {
@@ -80,7 +90,10 @@ static DWORD run(void*) {
         else if(!gone) gone=GetTickCount()|1;
         else if(GetTickCount()-gone>2000) { back(); gone=0; }
     }
-    back();
+    // A pending audio loan may restore its saved source when it is released.
+    // Restore the original radio source only after the host has returned it.
+    while(!shared::audioQuiescent()) Sleep(50);
+    while(!back()) Sleep(500);
     shared::area->routed=0;
     return 0;
 }

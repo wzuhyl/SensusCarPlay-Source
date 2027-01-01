@@ -116,6 +116,34 @@ struct Microphone {
     }
     void consume(unsigned at) { __atomic_store_n(&out,at,__ATOMIC_RELEASE); }
 };
+// A stop closes admission atomically before the receiver waits for the host's
+// active WaveOut and WaveIn operations. A failed driver cleanup remains a
+// barrier until the old host process has ended and a new one takes its lock.
+struct AudioGate {
+    enum : unsigned { Stop=1, Media=2, Capture=4, Failed=8 };
+    unsigned state;
+    unsigned get() const { return __atomic_load_n(&state,__ATOMIC_ACQUIRE); }
+    bool enter(unsigned bit) {
+        unsigned old=get();
+        for(;;) {
+            if(old&(Stop|Failed|bit)) return false;
+            if(__atomic_compare_exchange_n(&state,&old,old|bit,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return true;
+        }
+    }
+    void leave(unsigned bit) { __atomic_fetch_and(&state,~bit,__ATOMIC_RELEASE); }
+    void halt() { __atomic_fetch_or(&state,Stop,__ATOMIC_ACQ_REL); }
+    void failed() { __atomic_fetch_or(&state,Failed,__ATOMIC_RELEASE); }
+    bool stopped() const { return (get()&Stop)!=0; }
+    bool busy() const { return (get()&~Stop)!=0; }
+    bool resume() {
+        unsigned old=get();
+        return !(old&~Stop) && __atomic_compare_exchange_n(&state,&old,0u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
+    // Only the holder of the newly acquired host audio mutex may discard the
+    // old process's waveform ownership. HMI loans are tracked separately.
+    void newHost() { __atomic_fetch_and(&state,(unsigned)Stop,__ATOMIC_ACQ_REL); }
+    void hostGone() { __atomic_fetch_and(&state,(unsigned)(Stop|Failed),__ATOMIC_ACQ_REL); }
+};
 // App -> receiver: the place granted by the radio. Receiver -> app: the phone's confirmed area.
 // Hidden in 'confirmed' means the regular, full-only session. Unknown keeps full
 // video available, but we cannot yet tell which rectangle would get a touch.
@@ -177,12 +205,19 @@ struct Area {
     unsigned viewingAt,drawnTag,drawnEpoch;              // app -> receiver: live projection heartbeat and last rendered layout/stream
     unsigned viewChanging;                               // receiver -> app: input must wait for the agreed geometry and picture
     unsigned mainEpoch;                                  // receiver -> app: changes whenever the main video queue is replaced
+    AudioGate audio;
+    unsigned guidanceBorrowed,nativeBorrowed;             // HMI source 21 and QtVictoriaIF output requests still to be returned
 };
 static Area *area;
 static inline unsigned theme() { return area ? __atomic_load_n(&area->theme,__ATOMIC_ACQUIRE) : 0; }
 static inline unsigned epoch() { return area ? __atomic_load_n(&area->mainEpoch,__ATOMIC_ACQUIRE) : 0; }
 // The low two bits identify the video layout; the upper bits distinguish rapid round trips.
 static inline unsigned tag() { return area ? __atomic_load_n(&area->queue[5],__ATOMIC_ACQUIRE) : 0; }
+static inline bool audioQuiescent() {
+    return !area->audio.busy() && !__atomic_load_n(&area->borrowed,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&area->guidanceBorrowed,__ATOMIC_ACQUIRE) && !__atomic_load_n(&area->nativeBorrowed,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&area->micMode,__ATOMIC_ACQUIRE);
+}
 static inline void configuration(unsigned shape) {
     const unsigned old=tag();
     if(area && (old&3)!=shape) __atomic_store_n(&area->queue[5],((old&~3u)+4)|shape,__ATOMIC_RELEASE);
@@ -194,7 +229,7 @@ static bool open() {
     auto create=lib ? (HANDLE(*)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*))GetProcAddressW(lib,L"CreateFileMappingW") : 0;
     auto map=lib ? (void*(*)(HANDLE,DWORD,DWORD,DWORD,DWORD))GetProcAddressW(lib,L"MapViewOfFile") : 0;
     if(!create || !map) return false;
-    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area34");
+    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area35");
     if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
     if(!area) ihu_log(L"[shared] no memory, error %u",GetLastError());
     return area!=0;

@@ -12,7 +12,7 @@ static std::map<std::wstring,std::string> disk; static std::wstring at; static s
 HANDLE CreateFileW(const wchar_t *n,DWORD access,DWORD,void*,DWORD how,DWORD,HANDLE) { if(std::wstring(n)==L"DTD1:") return fails=="driver" ? INVALID_HANDLE_VALUE : (HANDLE)7; if(how==CREATE_ALWAYS) { if(fails=="disk") return INVALID_HANDLE_VALUE; disk[n]=""; } else if(!disk.count(n)) return INVALID_HANDLE_VALUE; at=n; return (HANDLE)8; }
 BOOL ReadFile(HANDLE,void *p,DWORD n,DWORD *g,void*) { auto &d=disk[at]; *g=n<d.size()?n:(DWORD)d.size(); memcpy(p,d.data(),*g); return 1; } BOOL WriteFile(HANDLE,const void *p,DWORD n,DWORD *g,void*) { disk[at].append((const char*)p,n); *g=n; return 1; } BOOL DeleteFileW(const wchar_t *n) { return (BOOL)disk.erase(n); }
 using plane::U; enum : U { A=0x1ac70000,B=0x1ad9c000 }; static U regs[0x300]; static int writes,kind=2,shows; static std::map<U,std::vector<plane::Byte>*> memory; static U newest=0x20000000;
-static BOOL control(HANDLE h,DWORD c,void *in,DWORD n,void *out,DWORD,DWORD *got,void*) { assert(h==(HANDLE)7); U *a=(U*)in; if(c==plane::Version) return fails!="version"; if(c==plane::Read) { if(fails=="read") return 0; *(U*)out=regs[a[0]]; *got=4; return 1; } assert(c==plane::Write && n==28 && a[0]==2 && a[1]==0x1b6 && a[4]==0x1b7); if(fails=="write") return 0; for(U v:{a[2],a[5]}) assert(v==A || v==B || memory.count(v)); regs[0x1b6]=a[2]; regs[0x1b7]=a[5]; ++writes; return 1; }
+static BOOL control(HANDLE h,DWORD c,void *in,DWORD n,void *out,DWORD,DWORD *got,void*) { assert(h==(HANDLE)7); U *a=(U*)in; if(c==plane::Version) return fails!="version"; if(c==plane::Read) { if(fails=="read") return 0; *(U*)out=regs[a[0]]; *got=4; return 1; } assert(c==plane::Write && n==28 && a[0]==2 && a[1]==0x1b6 && a[4]==0x1b7); if(fails=="write") return 0; for(U v:{a[2],a[5]}) assert(v==A || v==B || memory.count(v)); regs[0x1b6]=a[2]; if(fails!="partial") regs[0x1b7]=a[5]; ++writes; return 1; }
 static void make(void*){} static void end(void*){} static int sopen(void *o,int n,int) { assert(n==1); U *b=(U*)o; b[2]=fails=="plane"?3:2; b[8]=A; b[9]=B; return 1; } static void show(void*,int) { ++shows; regs[0x27d]=0x20; } static int width(void*) { return 640; } static int height(void*) { return 480; } static U front(void*) { return B; }
 static U back(void *p) { return (U)(size_t)p; } static void *reserve(int w,int h,plane::Surface*) { assert(w==640 && h==480); if(fails=="memory") return 0; newest+=0x200000; memory[newest]=new std::vector<plane::Byte>(plane::Size,0x77); return (void*)(size_t)newest; }
 static int release(void *p) { const U a=(U)(size_t)p; assert(regs[0x1b6]!=a && regs[0x1b7]!=a); delete memory[a]; memory.erase(a); return 1; }     // never while the display reads it
@@ -101,8 +101,8 @@ int main() {
     checkAverage<9>(); checkAverage<25>(); checkAverage<81>();
     home(); plane::begin(L"\\a\\"); assert(handler && plane::lookUp());
     // Whatever is not as expected: nothing is changed, nothing is kept
-    for(const char *w:{"driver","version","plane","memory","view","disk","read"}) { fails=w; assert(!give(10)); assert(plane::close()); assert(cars() && !writes && memory.empty() && !disk.count(own) && (!disk.count(tried))); plane::driver=0; }
-    fails=""; kind=1; assert(!give(10) && cars() && memory.empty()); kind=2; regs[0x1b6]=B; assert(!give(10) && !writes); home();
+    for(const char *w:{"driver","version","plane","memory","view","disk","read"}) { fails=w; assert(!give(10)); assert(plane::close()); assert(cars() && !writes && memory.empty() && !disk.count(own) && (!disk.count(tried))); if(fails=="read") { assert(plane::foreignPlane); plane::foreignPlane=false; } plane::driver=0; }
+    fails=""; kind=1; assert(!give(10) && cars() && memory.empty()); kind=2; regs[0x1b6]=B; assert(!give(10) && !writes && plane::foreignPlane); home(); plane::foreignPlane=false;
     // Pictures: grey, red, blue; the lines outside are transparent; never the buffer that is on show
     assert(give(100) && !cars() && disk.count(own) && disk.count(tried) && memory.size()==2); assert(seen(5,200)==0xff646464 && seen(639,413)==0xff646464 && !seen(5,33) && !seen(5,414) && !seen(639,479)); U before=regs[0x1b6];
     assert(give(76,84,255) && regs[0x1b6]!=before); U c=seen(320,34); wprintf(L"red %x\n",c); assert((c>>16&255)>250 && (c>>8&255)<4 && (c&255)<4); assert(!seen(5,33)); assert(give(29,255,107)); c=seen(1,100); wprintf(L"blue %x\n",c); assert((c&255)>250 && (c>>16&255)<4 && (c>>8&255)<4);
@@ -123,14 +123,38 @@ int main() {
     // A map that stands still: the navigation hides the plane, the car sets its addresses again
     regs[0x27d]=0; Sleep(520); assert(plane::stay() && shows==1 && regs[0x27d]==0x20 && seen(9,99)==0xff272727); home(); Sleep(520); assert(plane::stay() && !cars() && plane::taken==1 && seen(9,99)==0xff272727);
     // Given back, and once more. A refusal keeps the memory until it works.
-    fails="write"; assert(!plane::close() && memory.size()==2 && !cars()); fails=""; assert(plane::close() && cars() && memory.empty() && !disk.count(own)); assert(give(50) && plane::close() && cars());
+    fails="write"; assert(!plane::close() && memory.size()==2 && !cars() && disk.count(own));
+    for(const auto &allocation:memory) for(auto byte:*allocation.second) assert(!byte);
+    fails="partial"; assert(!plane::close() && regs[0x1b6]==A && plane::isOurs(regs[0x1b7]) && memory.size()==2 && disk.count(own));
+    fails=""; assert(plane::close() && cars() && memory.empty() && !disk.count(own)); assert(give(50) && plane::close() && cars());
+    fails="partial"; assert(!give(50) && plane::ours && plane::isOurs(regs[0x1b6]) && regs[0x1b7]==B);
+    fails=""; assert(plane::close() && cars() && memory.empty());
     // Another program does the same: not touched
-    assert(give(50)); regs[0x1b6]=regs[0x1b7]=0x30000000; assert(!give(51)); assert(plane::close() && regs[0x1b6]==0x30000000 && memory.empty()); home();
+    assert(give(50)); regs[0x1b6]=regs[0x1b7]=0x30000000; assert(!give(51)); assert(plane::close() && regs[0x1b6]==0x30000000 && memory.empty() && plane::foreignPlane); home(); plane::foreignPlane=false;
     // The program is killed: the next start puts it right. In a crash the handler does, and nothing of ours follows.
     assert(give(60)); { const U p[2]={plane::phys[0],plane::phys[1]}; disk[L"\\a\\data\\plane.own"]=std::string((const char*)p,8); plane::repair(); assert(cars() && !disk.count(own) && !disk.count(L"\\a\\data\\plane.fix")); }
     assert(give(61) && !cars()); handler(0); assert(cars() && !give(62) && cars() && plane::close() && memory.empty()); plane::stop=0;
+    // A previous driver write changed only one register. Both permutations
+    // must restore and verify the stock pair before deleting the ownership note.
+    const U oldPair[]={0x31000000,0x31200000};
+    const auto note=std::string((const char*)oldPair,sizeof oldPair);
+    const std::wstring fix=L"\\a\\data\\plane.fix";
+    for(unsigned i=0;i<2;i++) {
+        home(); disk[own]=note; regs[0x1b6+i]=oldPair[i];
+        assert(plane::repair() && cars() && !disk.count(own) && !disk.count(fix));
+    }
+    disk[own]=note; regs[0x1b6]=oldPair[0]; regs[0x1b7]=0x40000000;
+    const int foreignWrites=writes;
+    assert(!plane::repair() && writes==foreignWrites && disk[own]==note && !disk.count(fix));
+    regs[0x1b7]=oldPair[1]; fails="write"; assert(!plane::repair() && disk[own]==note);
+    fails="partial"; assert(!plane::repair() && regs[0x1b6]==A && regs[0x1b7]==oldPair[1] && disk[own]==note);
+    fails=""; assert(plane::repair() && cars() && !disk.count(own));
+    disk[own]=note; regs[0x1b6]=0x40000000; regs[0x1b7]=0x40200000;
+    const int otherWrites=writes;
+    assert(plane::repair() && !disk.count(own) && plane::foreignPlane && !give(1) && writes==otherWrites);
+    home(); plane::foreignPlane=false;
     // Two repairs that did not come back, and a start that did not
-    disk[own]="12345678"; disk[L"\\a\\data\\plane.fix"]="\2"; const int w=writes; plane::repair(); assert(!disk.count(own) && writes==w); disk[tried]="2"; assert(!give(1) && cars() && writes==w); disk.clear();
+    disk[own]="12345678"; disk[L"\\a\\data\\plane.fix"]="\2"; const int w=writes; assert(!plane::repair() && disk.count(own) && disk.count(fix) && writes==w); disk[tried]="2"; assert(!give(1) && cars() && writes==w); disk.clear();
     // The car was switched off before the map had settled: once more. A second time in a row it is left alone
     disk[tried]="1"; assert(give(1) && disk[tried]=="2"); for(int i=0;i<30;i++) assert(give(1)); assert(!disk.count(tried) && plane::close()); disk.clear();
     // A library throws and catches something: the map stays. An access violation is the end

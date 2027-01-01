@@ -215,6 +215,54 @@ static int reviewStreams() {
     endSession(); lines[0].end(); ::close(control[1]); ::close(event[1]); ::close(video[1]); ::close(instrument[1]);
     puts("main startup, explicit teardown and instrument reconnect: OK"); return 0;
 }
+static int mapWatchdog() {
+    using namespace session;
+    static shared::Area memory; static check::Status s;
+    resetLines(s,memory);
+    int event[2],instrument[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,event) && !socketpair(AF_UNIX,SOCK_STREAM,0,instrument));
+    events.line=event[0]; events.wanted=true; s.now=1;
+    auto &map=screen[1];
+    const u8 key[]={0,0,0,1,0x65};
+    map.line=instrument[0]; map.wanted=true; map.configMask=Stream::Configured;
+    map.picture(key,sizeof key); assert(map.ready && map.frameSerial==1);
+    const unsigned start=map.frameAt,epoch=mapEpoch(),sent=events.cseq;
+    // Main/control activity must never make a silent map look healthy.
+    heard=start+MapIdle;
+    watchMapTraffic(heard); assert(map.probeAt && events.cseq==sent+1 && map.ready);
+    map.activityAt=map.probeAt+MapProbeWait;   // a keepalive alone is insufficient
+    watchMapTraffic(map.activityAt);
+    assert(mapStalled && !map.ready && map.line==sock::None && map.mapRetry && mapEpoch()!=epoch);
+    ::close(instrument[1]);
+
+    // Reopening the socket and obtaining a usable picture completes a probe.
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,instrument)); map.line=instrument[0];
+    map.picture(key,sizeof key); assert(map.ready && map.frameSerial==1);
+    const unsigned later=map.frameAt+MapFrameCheck;
+    map.activityAt=later; watchMapTraffic(later); assert(map.probeAt);
+    map.picture(key,sizeof key); assert(!map.probeAt && map.frameSerial==2);
+
+    // Incoming pictures are insufficient if the decoder stops presenting.
+    unsigned e=mapEpoch(),t=GetTickCount();
+    watchMapPresentation(e,1,t); assert(!mapStalled);
+    map.picture(key,sizeof key); watchMapPresentation(e,1,t+10);
+    watchMapPresentation(e,2,t+MapRenderWait+10); assert(map.ready && !mapStalled);
+    for(unsigned i=0;i<MapRenderMost;i++) {
+        if(i) {
+            ::close(instrument[1]); assert(!socketpair(AF_UNIX,SOCK_STREAM,0,instrument));
+            map.line=instrument[0]; map.picture(key,sizeof key); assert(map.ready);
+        } else map.picture(key,sizeof key);
+        e=mapEpoch(); t+=MapRenderWait+100;
+        watchMapPresentation(e-1,2,t);
+        watchMapPresentation(e-1,2,t+MapRenderWait);
+        assert(mapStalled && !map.ready && mapRenderFailures==i+1);
+        watchMapPresentation(e-1,2,t+MapRenderWait+1);
+    }
+    assert(mapSuspended && !map.mapRetry && !map.wanted && mapTries==4);
+    endSession(); ::close(instrument[1]); ::close(event[1]);
+    assert(!mapSuspended && !mapStalled);
+    puts("map watchdog: isolated silence, keepalive, recovery and missing presentation: OK"); return 0;
+}
 static int reviewReplies() {
     using namespace session;
     static shared::Area memory; static check::Status s; resetLines(s,memory);
@@ -263,6 +311,7 @@ int main(int n,char **a) {
     if(n==2 && !strcmp(a[1],"--layout-failure")) return layoutFailure();
     if(n==2 && !strcmp(a[1],"--video-recovery")) return videoRecovery();
     if(n==2 && !strcmp(a[1],"--review-streams")) return reviewStreams();
+    if(n==2 && !strcmp(a[1],"--map-watchdog")) return mapWatchdog();
     if(n==2 && !strcmp(a[1],"--review-replies")) return reviewReplies();
     if(n==3 && !strcmp(a[1],"--review-resolution")) return reviewResolution(a[2]);
     static check::Status s; signal(SIGPIPE,SIG_IGN);
