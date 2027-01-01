@@ -19,11 +19,11 @@ static std::string sent(unsigned from,unsigned ms) {
 int main() {
     const std::string first="maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no";
     assert(!set(Zoom,1)); home=L"\\a\\"; read();
-    // The standard instrument profile keeps the documented geometry at a lower pixel cost.
-    assert(defaults() && url()==first && width()==800 && of(480)==600 && of(110)==138 && physicalHeight()==104);
-    auto safe=safeArea(); assert(safe.x==210 && safe.y==45 && safe.w==380 && safe.h==466);
-    assert(set(Size,HighResolution) && width()==960 && of(480)==720 && of(110)==165 && physicalHeight()==124);
-    read(); safe=safeArea(); assert(safe.x==252 && safe.y==54 && safe.w==456 && safe.h==560 && width()==960);
+    // Match the V62 instrument geometry by default; a saved smaller profile still wins.
+    assert(defaults() && url()==first && width()==960 && of(480)==720 && of(110)==165 && physicalHeight()==124);
+    auto safe=safeArea(); assert(safe.x==252 && safe.y==54 && safe.w==456 && safe.h==560);
+    assert(set(Size,2) && width()==800 && of(480)==600 && of(110)==138 && physicalHeight()==104);
+    read(); safe=safeArea(); assert(safe.x==210 && safe.y==45 && safe.w==380 && safe.h==466 && width()==800);
     assert(set(Size,DefaultSize) && defaults());
     restart(); assert(sent(100,20000)=="1@0 1@1200 1@2400 ");
     assert(set(Side,3) && url()==first && set(Eta,0) && set(View,1) && std::string(url())=="maps:/car/instrumentcluster/map?showETA=no&showSpeedLimit=no");
@@ -54,13 +54,13 @@ int main() {
     assert(set(Side,Top) && set(Eta,1) && set(Zoom,7)); restart();
     assert(sent(100,12000)=="1@0 1@1200 1@2400 2@6000 2@6600 ");
     // A pending geometry change doesn't change the negotiated display; the zoom can still be adjusted.
-    disk[L"\\a\\data\\map-view"]="ADBDF2";
+    disk[L"\\a\\data\\map-view"]="ADBCF2";
     bool reconnect=false;
-    assert(readActive(reconnect) && reconnect && width()==800 && now[Zoom]==Middle && sent(13000,3000)=="3@0 3@600 ");
+    assert(readActive(reconnect) && reconnect && width()==960 && now[Zoom]==Middle && sent(13000,3000)=="3@0 3@600 ");
     disk[L"\\a\\data\\map-view"]="BDBAF2";
-    assert(readActive(reconnect) && reconnect && now[View]==MapOnly && width()==800);
+    assert(readActive(reconnect) && reconnect && now[View]==MapOnly && width()==960);
     disk[L"\\a\\data\\map-view"]="";
-    assert(!readActive(reconnect) && now[View]==MapOnly && width()==800);
+    assert(!readActive(reconnect) && now[View]==MapOnly && width()==960);
     disk[L"\\a\\data\\map-view"]="ADBAF2"; read();
     assert(now[View]==MapWithDirections && width()==640);
     puts("OK");

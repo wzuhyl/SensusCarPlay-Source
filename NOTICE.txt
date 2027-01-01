@@ -4,6 +4,7 @@ Host adapted from AYastrebov sensus-apps Stopwatch and Slint Showcase, MIT (LICE
 Runtime from OpenIHU by X119, MIT (LICENSE-sdk.txt).
 Build tools, division runtime, firewall layout, car sound, microphone, driver display, Bluetooth and hotspot from SensusAndroidAutoPlus by aaayd, GPL-3.0.
 CarPlay day/night theme and smooth layout transitions adapted from Egor Blinov's contributions to SensusCarPlay-Source 1.0.21 (fbe5f1c and 9a9a8e4), GPL-3.0-or-later. The day/night signal follows SensusAndroidAutoPlus by aaayd, GPL-3.0.
+The instrument area resampler in cluster_scale.h independently implements the 3:2 area-filter geometry documented by VoCao-Carplay WH/V75 (V62, https://github.com/317241647/VoCao-Carplay).
 Checksum of the radio's DiPO.exe from Sensus-CarPlay-Core by nis057489.
 Cryptography: BearSSL by Thomas Pornin, MIT (LICENSE-bearssl.txt). Ed25519 after TweetNaCl, public domain.
 Source: https://github.com/klusekP/SensusCarPlay-Source

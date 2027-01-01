@@ -7,7 +7,7 @@
 namespace cluster {
 enum : unsigned { View=0, Side=1, Eta=2, Size=3, Zoom=4, Count=5, Middle=5 };        // Zoom: 0 to 10, Middle is the app's own
 enum : unsigned { MapWithDirections=0, MapOnly=1, DirectionsOnly=2 };
-enum : unsigned { Top=3, DefaultSize=2, HighResolution=3, Format='2' };
+enum : unsigned { Top=3, HighResolution=3, DefaultSize=HighResolution, Format='2' };
 static const unsigned char Most[Count]={DirectionsOnly,Top,1,HighResolution,10},Usual[Count]={MapWithDirections,Top,1,DefaultSize,Middle};
 static unsigned char now[Count]={MapWithDirections,Top,1,DefaultSize,Middle};
 static const wchar_t *home;                               // our folder in the radio; none: the usual

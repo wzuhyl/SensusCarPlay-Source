@@ -75,7 +75,7 @@ property int autoStart: 0
     property int mapView: 0                              // 仪表显示：0 地图 + 导航，1 仅地图，2 仅导航
     property int mapSide: 3                              // 导航提示位置：0 自动，1 左，2 右，3 顶
     property int mapEta: 1                               // 仪表地图显示到达剩余时间
-    property int mapSize: 2                              // 仪表分辨率：640 / 720 / 800 / 960
+    property int mapSize: 3                              // 仪表分辨率：640 / 720 / 800 / 960
     property int mapZoom: 5                              // 仪表地图缩放：0 最远，5 标准，10 最近
     property int settingsTab: 0                          // 设置页：0 通用，1 仪表显示，2 测试
     property int audioRoute: 1                           // CarPlay 声音：0 原车导航，1 媒体音频，2 语音助手音频
@@ -878,7 +878,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                             root.probe(256)
                             root.probe(256 + 16 + 3)
                             root.probe(256 + 32 + 1)
-                            root.probe(256 + 48 + 2)
+                            root.probe(256 + 48 + 3)
                             root.probe(256 + 64 + 5)
                         }
                     }
@@ -1186,7 +1186,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                 visible: root.settingsTab !== 2
                 width: root.settingsTab === 1 ? parent.width - 72 - 120 : parent.width - 72
                 wrapMode: Text.WordWrap; font.pixelSize: 13; lineHeight: 1.3; color: root.cSub
-                text: root.settingsTab === 1 ? "默认使用 800 × 600 和顶部导航提示。分辨率在下次连接生效；地图比例尺命令由手机导航 App 处理。" :
+                text: root.settingsTab === 1 ? "默认使用 960 × 720 和顶部导航提示。分辨率在下次连接生效；地图比例尺命令由手机导航 App 处理。" :
                                               "声音输出在下次播放声音时生效；播报时压低幅度立即生效。"
             }
         }

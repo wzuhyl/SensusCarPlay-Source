@@ -1,5 +1,6 @@
 #pragma once
 #include "fault.h"
+#include "cluster_scale.h"
 // The map on the driver display, in memory of its own. After plane.c of SensusAndroidAutoPlus by
 // aaayd (GPL-3.0), whose way this is, with its numbers and its precautions.
 //
@@ -14,7 +15,7 @@
 // they are ours: a crash puts them back at once, or else the next start does.
 namespace plane {
 using U=unsigned; using Byte=unsigned char;
-enum : U { W=640, H=480, Size=W*H*4, Guard=0x5afe0b1d };
+enum : U { W=cluster_scale::Width, H=cluster_scale::Height, Size=W*H*4, Guard=0x5afe0b1d };
 enum : U { First=0x1b6, Second=0x1b7, Order=0x27d, Place=0xf0, Ours=0x20 };     // the driver's numbers: two addresses; which planes are shown, four bits each
 enum : U { Read=0x8000000c, Write=0x80000008, Version=0x12090003 };
 enum : U { TakenMost=10, Rest=20 };                       // Rest: a picture of the display takes 17 ms
@@ -213,38 +214,34 @@ static bool open() {
 }
 
 // ---- the picture: NV12, full range, BT.601. Only `lines` of it from `top` are seen; around them it is transparent.
-// A larger picture (cluster.h) is made smaller on the way: between two lines, then between two points. Its colours, of which there are only
-// half as many anyway, between two lines only.
-enum : U { Widest=960 };
-static void blend(Byte *to,const Byte *a,const Byte *b,U k,U n) {     // four at a time; k of 256 from b
-    using Word=U __attribute__((may_alias));
-    const U m=0xff00ff;
-    for(U i=0;i<n;i+=4) { const U x=*(const Word*)(a+i),y=*(const Word*)(b+i); *(Word*)(to+i)=((x&m)*(256-k)+(y&m)*k)>>8&m | (((x>>8&m)*(256-k)+(y>>8&m)*k)&~m); }
-}
-static void smaller(const Byte *p,U w,U h,U r,Byte *y,Byte *c) {       // line r of the display
-    static U made; static unsigned short at[W],colour[W/2]; static Byte part[W]; static Byte row[Widest] __attribute__((aligned(4)));
-    if(made!=w) { made=w; for(U x=0;x<W;x++) { const U s=(2*x+1)*w*128/W-128; at[x]=(unsigned short)(s>>8); part[x]=(Byte)s; } for(U x=0;x<W/2;x++) colour[x]=(unsigned short)((2*x+1)*w/W&~1u); }
-    U s=(2*r+1)*h*128/H-128,n=s>>8;
-    blend(row,p+n*w,p+(n+1<h ? n+1 : n)*w,s&255,w);
-    for(U x=0;x<W;x++) { const U a=row[at[x]],b=row[at[x]+1]; y[x]=(Byte)((a*(256-part[x])+b*part[x])>>8); }
-    p+=w*h; h/=2; s=(2*r+1)*h*128/H; s=s>128 ? s-128 : 0; n=s>>8;
-    blend(row,p+n*w,p+(n+1<h ? n+1 : n)*w,s&255,w);
-    for(U x=0;x<W/2;x++) { c[2*x]=row[colour[x]]; c[2*x+1]=row[colour[x]+1]; }
-}
+// The full source canvas is resampled into 640 x 480 before the visible band is drawn.
+enum : U { Widest=cluster_scale::MaxWidth };
 static void paint(U i,const Byte *p,U top,U lines,U w=W,U h=H) {
-    static Byte luma[W],chroma[W];
-    static U line[W] __attribute__((aligned(64)));        // the display's memory is slow to write in small pieces
+    static Byte luma[2][W],chroma[W];
+    static U line[2][W] __attribute__((aligned(64)));     // the display's memory is slow to write in small pieces
     static Byte clip[768]; static int rv[256],gv[256],gu[256],bu[256];
     if(!clip[767]) for(int k=0;k<768;k++) { clip[k]=(Byte)(k<256 ? 0 : k>511 ? 255 : k-256); if(k<256) { const int c=k-128; rv[k]=1436*c/1024; gv[k]=-731*c/1024; gu[k]=-352*c/1024; bu[k]=1815*c/1024; } }
-    if(!full[i]) { memset(line,0,sizeof line); for(U r=0;r<H;r++) if(r<top || r>=top+lines) copyAligned(mem[i]+r*W*4,line,sizeof line); full[i]=true; }
-    for(U r=top;r<top+lines;r++) {
-        const Byte *y=p+r*W,*c=p+(H+r/2)*W;
-        if(w!=W) { smaller(p,w,h,r,luma,chroma); y=luma; c=chroma; }
+    if(!full[i]) { memset(line[0],0,sizeof line[0]); for(U r=0;r<H;r++) if(r<top || r>=top+lines) copyAligned(mem[i]+r*W*4,line[0],sizeof line[0]); full[i]=true; }
+    const Byte *uv=p+w*h;
+    for(U r=top;r<top+lines;) {
+        // A complete 2 x 2 luma block shares the scaled UV pair and its RGB offsets.
+        const bool two=!(r&1) && r+1<top+lines;
+        const Byte *a=p+r*w,*b=a+w,*c=uv+(r/2)*w;
+        if(w!=W) {
+            cluster_scale::row<1>(p,w,r,luma[0]);
+            if(two) cluster_scale::row<1>(p,w,r+1,luma[1]);
+            cluster_scale::row<2>(uv,w,r/2,chroma);
+            a=luma[0]; b=luma[1]; c=chroma;
+        }
         for(U x=0;x<W;x+=2,c+=2) {
             const int red=rv[c[1]]+256,green=gv[c[1]]+gu[c[0]]+256,blue=bu[c[0]]+256;
-            for(U k=0;k<2;k++) { const int l=y[x+k]; line[x+k]=0xff000000u|(U)clip[l+red]<<16|(U)clip[l+green]<<8|clip[l+blue]; }
+            auto rgb=[&](int l) { return 0xff000000u|(U)clip[l+red]<<16|(U)clip[l+green]<<8|clip[l+blue]; };
+            line[0][x]=rgb(a[x]); line[0][x+1]=rgb(a[x+1]);
+            if(two) { line[1][x]=rgb(b[x]); line[1][x+1]=rgb(b[x+1]); }
         }
-        copyAligned(mem[i]+r*W*4,line,sizeof line);
+        const U rows=two ? 2u : 1u;
+        copyAligned(mem[i]+r*W*4,line,rows*sizeof line[0]);
+        r+=rows;
     }
 }
 static bool giveUp(const wchar_t *why,U a,U b) { ihu_log(L"[plane] after %u frames: %s (%x, %x)",frames,why,a,b); return false; }
@@ -279,7 +276,11 @@ static bool draw(const Byte *picture,U w,U h,U top,U lines) {
     if(!open()) return false;
     const U t=GetTickCount();
     if(t-lastAt<Rest) Sleep(Rest-(t-lastAt));             // the other buffer may be on the display still
-    static U total,most,gap,cameAt;                       // for the log: how long the painting takes, the longest wait for a picture
+    static U total,most,gap,cameAt,timed,wide,high;       // paint time and gaps, separately for each decoded size
+    if(!frames || wide!=w || high!=h) {
+        wide=w; high=h; timed=total=most=gap=0; cameAt=t;
+        ihu_log(L"[plane] %u x %u to %u x %u, %s",w,h,W,H,w==W ? L"1:1" : L"area filter");
+    }
     const U began=GetTickCount();
     if(frames && t-cameAt>gap) gap=t-cameAt;
     cameAt=t;
@@ -289,7 +290,7 @@ static bool draw(const Byte *picture,U w,U h,U top,U lines) {
     lastAt=GetTickCount(); next^=1;
     if(!frames++) ihu_log(L"[plane] the first frame is given, after %u ms",lastAt-t);
     if(frames==30) mark(false);
-    if(frames%300==0) { ihu_log(L"[plane] %u frames, taken back %u times; 300 painted in %u ms, the slowest %u; the longest without a picture %u ms",frames,taken,total,most,gap); total=most=gap=0; }
+    if(++timed==300) { ihu_log(L"[plane] %u frames, taken back %u times; 300 painted at %u x %u in %u ms, the slowest %u; the longest without a picture %u ms",frames,taken,wide,high,total,most,gap); timed=total=most=gap=0; }
     return true;
 }
 // Between two pictures of a map that stands still

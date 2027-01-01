@@ -26,7 +26,79 @@ static U seen(int x,int y) { assert(regs[0x1b6]==regs[0x1b7]); U v; memcpy(&v,me
 static bool cars() { return regs[0x1b6]==A && regs[0x1b7]==B; } static void home() { regs[0x1b6]=A; regs[0x1b7]=B; regs[0x27d]=0x20; }
 static bool give(plane::Byte y,plane::Byte u=128,plane::Byte v=128) { auto p=picture(y,u,v); return plane::draw(p.data(),640,480,34,380); }
 static const std::wstring own=L"\\a\\data\\plane.own",tried=L"\\a\\data\\plane.try";
+
+// Independent reference: integrate the rectangle of one output sample over the
+// source grid. This covers the V62 weights as well as the other width ratios.
+static plane::Byte box(const plane::Byte *p,U w,U h,U x,U y,U channels,U channel) {
+    const U inW=w/channels,inH=h/channels,outW=640/channels,outH=480/channels;
+    const U left=x*inW,right=left+inW,top=y*inH,bottom=top+inH;
+    U sum=0;
+    for(U j=top/outH;j<=(bottom-1)/outH;j++) {
+        const U wy=std::min(bottom,(j+1)*outH)-std::max(top,j*outH);
+        for(U i=left/outW;i<=(right-1)/outW;i++) {
+            const U wx=std::min(right,(i+1)*outW)-std::max(left,i*outW);
+            sum+=p[j*w+i*channels+channel]*wx*wy;
+        }
+    }
+    return (plane::Byte)(sum/(inW*inH));
+}
+static U fullColour(int y,int u,int v) {
+    u-=128; v-=128;
+    auto clip=[](int n) { return (U)std::max(0,std::min(255,n)); };
+    return 0xff000000u|clip(y+1436*v/1024)<<16|clip(y-731*v/1024-352*u/1024)<<8|clip(y+1815*u/1024);
+}
+template<U Weight>
+static void checkAverage() {
+    for(U sum=0;sum<=255*Weight;sum++) assert(cluster_scale::fixedAverage<Weight>(sum)==sum/Weight);
+}
+static void checkScale(U w) {
+    const U h=w*3/4;
+    std::vector<plane::Byte> input(w*h*3/2),expected(640*480*3/2);
+    U seed=w;
+    for(auto &v:input) { seed=seed*1664525u+1013904223u; v=(plane::Byte)(seed>>24); }
+    plane::Byte row[640];
+    for(U y=0;y<480;y++) {
+        cluster_scale::row<1>(input.data(),w,y,row);
+        for(U x=0;x<640;x++) {
+            const auto value=box(input.data(),w,h,x,y,1,0);
+            assert(row[x]==value); expected[y*640+x]=value;
+        }
+    }
+    const auto uv=input.data()+w*h;
+    for(U y=0;y<240;y++) {
+        cluster_scale::row<2>(uv,w,y,row);
+        for(U x=0;x<320;x++) for(U c=0;c<2;c++) {
+            const auto value=box(uv,w,h,x,y,2,c);
+            assert(row[x*2+c]==value); expected[640*480+y*640+x*2+c]=value;
+        }
+    }
+    // Exercise the production buffer switch and verify every visible pixel.
+    // In particular the chroma row must be shared correctly by both luma rows.
+    assert(plane::draw(input.data(),w,h,34,380));
+    for(U y=34;y<414;y++) for(U x=0;x<640;x++) {
+        const auto pair=expected.data()+640*480+(y/2)*640+(x&~1u);
+        assert(seen(x,y)==fullColour(expected[y*640+x],pair[0],pair[1]));
+    }
+    assert(!seen(0,33) && !seen(639,414));
+}
+static void checkOddRows() {
+    const U w=960,h=720;
+    std::vector<plane::Byte> input(w*h*3/2);
+    U seed=7;
+    for(auto &v:input) { seed=seed*1664525u+1013904223u; v=(plane::Byte)(seed>>24); }
+    const U hidden=plane::next;
+    plane::full[hidden]=false;
+    plane::paint(hidden,input.data(),35,4,w,h);
+    const auto uv=input.data()+w*h;
+    for(U y=34;y<=39;y++) for(U x=0;x<640;x++) {
+        U actual;
+        memcpy(&actual,plane::mem[hidden]+(y*640+x)*4,4);
+        const U wanted=y>=35 && y<39 ? fullColour(box(input.data(),w,h,x,y,1,0),box(uv,w,h,x/2,y/2,2,0),box(uv,w,h,x/2,y/2,2,1)) : 0u;
+        assert(actual==wanted);
+    }
+}
 int main() {
+    checkAverage<9>(); checkAverage<25>(); checkAverage<81>();
     home(); plane::begin(L"\\a\\"); assert(handler && plane::lookUp());
     // Whatever is not as expected: nothing is changed, nothing is kept
     for(const char *w:{"driver","version","plane","memory","view","disk","read"}) { fails=w; assert(!give(10)); assert(plane::close()); assert(cars() && !writes && memory.empty() && !disk.count(own) && (!disk.count(tried))); plane::driver=0; }
@@ -45,6 +117,8 @@ int main() {
         assert(seen(0,413)==0xff505050 && seen(639,413)==0xffa0a0a0);
         assert(!seen(0,33) && !seen(639,414));
     }
+    for(U w:{640u,720u,800u,960u,888u,952u,648u,960u}) checkScale(w);
+    checkOddRows();
     const DWORD t=GetTickCount(); for(int i=0;i<40;i++) assert(give((plane::Byte)i)); assert(GetTickCount()-t>=39*20 && seen(9,99)==0xff272727 && !disk.count(tried));
     // A map that stands still: the navigation hides the plane, the car sets its addresses again
     regs[0x27d]=0; Sleep(520); assert(plane::stay() && shows==1 && regs[0x27d]==0x20 && seen(9,99)==0xff272727); home(); Sleep(520); assert(plane::stay() && !cars() && plane::taken==1 && seen(9,99)==0xff272727);

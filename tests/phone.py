@@ -12,7 +12,7 @@ import re
 host, work = sys.argv[1:3]
 zoom = bool(os.environ.get('CLUSTER_ZOOM'))
 map_url = 'maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no'
-map_size = '960x720' if zoom else '800x600'
+map_size = '800x600' if zoom else '960x720'
 HOME, KIND = ('127.0.0.1', socket.AF_INET) if os.environ.get('FOUR') else ('::1', socket.AF_INET6)    # FOUR: over IPv4, as through the car's hotspot
 raw = lambda k: k.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 sha = lambda *p: hashlib.sha512(b''.join(p)).digest()
@@ -134,7 +134,7 @@ def stream(port, z, id, size, spoil=False):
     return s, len(pics)
 if zoom:
     with open(work+'/data/map-view', 'wb') as settings:
-        settings.write(b'DABDH')   # the former AMap preset, migrated to the standard scene, two steps closer
+        settings.write(b'DABCH')   # the former AMap preset with 800x600, migrated to the standard scene, two steps closer
 prog = subprocess.Popen([host, work+'/data', '60'], stdout=subprocess.PIPE, text=True)
 try:
     port = 0
@@ -165,11 +165,11 @@ try:
             assert area['safeArea']['drawUIOutsideSafeArea'] is False      # true takes the round corners away
             for rect, y in ((area, 0), (area['safeArea'], top)):
                 assert (rect['originXPixels'], rect['originYPixels'], rect['widthPixels'], rect['heightPixels']) == (0, y, canvas, height-y)
-    a = d[111]['viewAreas'][0]['safeArea']; assert (a['originXPixels'], a['originYPixels'], a['widthPixels'], a['heightPixels']) == ((252, 54, 456, 560) if zoom else (210, 45, 380, 466)), a
+    a = d[111]['viewAreas'][0]['safeArea']; assert (a['originXPixels'], a['originYPixels'], a['widthPixels'], a['heightPixels']) == ((210, 45, 380, 466) if zoom else (252, 54, 456, 560)), a
     assert (d[110]['widthPixels'], d[110]['heightPixels']) == (canvas, 856)
     assert (d[111]['widthPixels'], d[111]['heightPixels']) == tuple(map(int, map_size.split('x'))) and d[111]['initialURL'] == map_url
     assert d[111]['properties'] == ['Instrument Cluster'] and d[111]['features'] == 0 and d[111]['maxFPS'] == 30
-    assert (d[111]['widthPhysical'], d[111]['heightPhysical']) == ((165, 124) if zoom else (138, 104))
+    assert (d[111]['widthPhysical'], d[111]['heightPhysical']) == ((138, 104) if zoom else (165, 124))
     assert {'altScreen', 'viewAreas'} <= set(info['extendedFeatures'])
     assert all(x['audioOutputFormats'] == 0x800 for x in info['audioFormats'] if x['type'] == 101)    # of several the phone takes the lowest
     assert info['features'] == 0x6144540380 and info['modes']['appStates'][1]['speechMode'] == -1.0 and len(info['audioFormats']) == 8 and all(x['type'] < 102 and x['audioOutputFormats'] < 0x1000 for x in info['audioFormats']) and len(info['hidDevices'][0]['hidDescriptor']) == 109
@@ -261,7 +261,7 @@ try:
         # Returning the slider to standard reverses those steps without re-opening the map scene.
         pending=work+'/data/map-view.next'
         with open(pending, 'wb') as settings:
-            settings.write(b'ADBDF2')
+            settings.write(b'ADBCF2')
         os.replace(pending, work+'/data/map-view')
         for _ in range(2):
             assert next_map_command() == {'type': 'changeMapZoomLevel', 'params': {'uuid': d[111]['uuid'], 'zoomDirection': 1}}
