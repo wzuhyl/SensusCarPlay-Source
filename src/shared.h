@@ -256,7 +256,10 @@ static bool open() {
     if(!create || !map) return area!=0;
     if(!area) {
         HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area35");
-        if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
+        if(h && h!=INVALID_HANDLE_VALUE) {
+            area=(Area*)map(h,6,0,0,sizeof(Area));
+            if(!area) { const DWORD error=GetLastError(); CloseHandle(h); SetLastError(error); }
+        }
         if(!area) { ihu_log(L"[shared] no memory, error %u",GetLastError()); return false; }
     }
     // A separate mapping keeps the old audio loan notes and resource recovery
@@ -308,11 +311,7 @@ static bool put(const void *data,unsigned n) {
     return true;
 }
 // ---- the app's side of the finger
-static bool press(unsigned v) {
-    auto *bus=mediaBus(); if(!bus) return false;
-    const unsigned ticket=bus->ticket();
-    return bus->push(media_keys::Wheel,v,GetTickCount(),ticket);
-}
+static bool press(unsigned v,unsigned ticket) { auto *bus=mediaBus(); return bus && bus->push(media_keys::Wheel,v,GetTickCount(),ticket); }
 static bool pressQt(unsigned v,unsigned ticket) { auto *bus=mediaBus(); return bus && bus->push(media_keys::Qt,v,GetTickCount(),ticket); }
 static void touch(unsigned v) {
     const unsigned n=area->fingers;

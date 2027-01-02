@@ -2,7 +2,8 @@
 
 The pictures in the source tree (tile.png, qml/logo.png, qml/devices.png) used to
 drift from what build.py generates, so the preview showed an old icon while the
-installed package showed another one.  This checks the pixels, not the PNG bytes.
+installed package showed another one.  This checks the pixels, allowing the
+one-level gradient rounding difference between Qt rasterizers on different OSes.
 Run on Windows/macOS/Linux with PySide6:  python tests/icons.py [package folder]
 """
 import os, sys
@@ -18,10 +19,14 @@ app = QGuiApplication([])
 def same(path, image):
     got = QImage(str(path))
     assert not got.isNull(), path
-    want = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
-    got = got.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    fmt = QImage.Format.Format_RGBA8888_Premultiplied
+    want = image.convertToFormat(fmt)
+    got = got.convertToFormat(fmt)
     assert got.size() == want.size(), (path, got.size(), want.size())
-    assert got.constBits() == want.constBits(), path
+    actual, expected = got.constBits(), want.constBits()
+    if actual != expected:
+        assert actual[3::4] == expected[3::4], path  # opacity and geometry must match exactly
+        assert all(abs(a-b) <= 1 for a, b in zip(actual, expected)), path
     return True
 
 assert same(base/'tile.png', icon.draw(176))

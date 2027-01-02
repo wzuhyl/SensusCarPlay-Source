@@ -171,11 +171,13 @@ def installation_text(version, config):
     return f'''{config['ApplicationName']} {version.name}
 应用版本 {version.code}，应用标识 {config['PackageID']}，VBF {PART}{version.letter}
 
-在停车状态下，先停止 CarPlay 连接。将 ZIP 内的 VBF 文件解压到 FAT32 U 盘的一个子目录。
+请在停车状态下安装和首次测试。先停止 VoCarplay 连接，等待仪表和音频资源归还，再退出应用界面。
+如果还安装了其他 CarPlay 接收器，请停止其连接及随车启动。将 ZIP 内的 VBF 文件解压到 FAT32 U 盘的一个子目录。
 打开车机 Homebrew → Repositories → Install from USB，选择 VBF 并核对应用名、版本后安装。
 安装后重新连接 iPhone；已安装的 VoCarplay 可以使用同一应用标识更新。
 
-保留上一可用版本的安装包及应用数据备份。如需回退，通过 Homebrew 部署已验证的旧版本。
+保留上一可用版本的安装包及应用数据备份。如需回退，停车后停止连接并退出应用，使用 Homebrew 的 Apps → Manage → Versions 选择保留的上一版本，或重新部署已验证的旧 VBF。
+Homebrew 保存的是上一应用版本，配对和设置等应用数据请另行备份。
 若使用车机原生 VBF 更新流程，已经安装过的零件号与软件版本字母组合可能被跳过，需按版本台账重新打包。
 SHA256 校验值用于确认下载和复制后的 VBF 文件完整性。
 '''

@@ -1,6 +1,11 @@
 // src/choice.h against a pretended HMI: its table of sources, and the events of the driver display.
 #include <ihu/ihu.h>
-namespace shared { static struct { unsigned window,opened,reloaded,seen,wantFull,letting; } room_, *area=&room_; static unsigned pressed; static void press(unsigned v) { assert(v==1); ++pressed; } }
+namespace shared {
+static struct { unsigned window,opened,reloaded,seen,wantFull,letting; } room_, *area=&room_;
+static unsigned pressed,generation=1;
+static unsigned keyTicket() { return generation; }
+static bool press(unsigned v,unsigned ticket) { assert(v==1); if(ticket!=generation || !(ticket&1)) return false; ++pressed; return true; }
+}
 #include "../src/programs.h"
 #include "../src/quiet.h"
 #include "../src/fourth.h"
@@ -112,6 +117,8 @@ int main() {
     tell(3,3,3,false,L"SomethingElse"); tell(0x1f,2,1); listen(true); assert(p==4); drain(); look(); assert(p==4); q[4]=2; q[1]=8; look(); drain(); look(); assert(p==4); run(300,true,1);
     // Two at once: the later one counts. Without a phone it is passed over, but heard
     tell(0x1f,1,1); tell(0x1f,2,1); look(); assert(p==5); drain(); look(); assert(p==5); heard=false; tell(0x1f,2,1); listen(false); drain(); listen(false); look(); assert(p==5 && heard); run(300,true,1);
+    shared::generation=2; tell(0x1f,2,1); look(); drain(); look(); assert(p==5); run(300,true,1);
+    shared::generation=3; tell(0x1f,2,1); look(); drain(); look(); assert(p==6); run(300,true,1);
     // Other texts
     { unsigned v[7],m[40]; for(const wchar_t *t:{L"6,1,2,31,5,2",L"6,1,2,31,5,2,1,1",L"5,1,2,31,5,2,1",L"6,1,,31,5,22,1",L"6,1,2,31,5,2,",L"6,a,2,31,5,2,1",L"2,31,1"}) { tiles::put(m,t); assert(!numbers(m,v)); } tiles::put(m,L"6,10,2,31,97,12,1"); assert(numbers(m,v) && v[1]==10 && v[3]==31 && v[5]==12 && v[6]==1); }
     // Our app runs off the screen: it plays, and nothing else is touched. No window: opened at once

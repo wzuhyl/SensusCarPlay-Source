@@ -220,7 +220,7 @@ static void listen(bool count) {
     if(!q) return;
     static const char name[]="NotifyDataUpdate";
     enum : unsigned { Look=256 };
-    const unsigned written=q[1],t=GetTickCount();
+    const unsigned ticket=shared::keyTicket(),written=q[1],t=GetTickCount();
     unsigned v[7],best[7]={}; bool any=false,in=false; unsigned where=0;
     for(unsigned i=4;i<4+Look;i++) {
         if(q[i]!=16 || q[i+1]!=('N'|'o'<<16)) continue;
@@ -250,7 +250,7 @@ static void listen(bool count) {
     ihu_log(L"[choice] line %u was chosen on the driver display, ours: %u",line,(unsigned)us);
     if(!us) return;
     chosen=t|1;
-    shared::press(1);                                     // play, and never a pause; with the music the car's source follows (route.h)
+    shared::press(1,ticket);                              // play, and never a pause; with the music the car's source follows (route.h)
 }
 // Our window, as it is, comes on the whole screen. After Home it may be off the screen, with all four tiles closed. The radio cannot be asked
 // to open a tile: opening the app once more does nothing, and reading the tiles anew leaves "Loading" on them for good (both seen in logi44).

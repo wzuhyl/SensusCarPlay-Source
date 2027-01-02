@@ -18,7 +18,8 @@ static HANDLE (*create)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*); static v
 static const volatile unsigned *list,*queue;
 static int at=-1;
 static volatile unsigned over;
-static unsigned lookAt,held,heldAt[3],told,asks,screens,askedLast=Nothing;
+static unsigned lookAt,told,asks,screens,askedLast=Nothing;
+static struct MediaPress { unsigned ticket,at; bool held,down; } media[3];
 static Call last={Nothing,0,0};
 static bool siriDown,siriSent; static unsigned siriAt;            // assistant button: long press wakes Siri on the phone
 enum : int { Before=150 };                                // ahead of the ordinary threads (251)
@@ -54,7 +55,8 @@ static void find() {
     if(!q || q[0]<0x200) return;
     queue=q; at=found;
     last=read();                         // what was asked before we came is not for us
-    held=0; siriDown=siriSent=false;
+    for(MediaPress &key:media) key={};
+    siriDown=siriSent=false;
     ihu_log(L"[wheel] what the radio tells its own CarPlay can be read along, number %d",found);
 }
 static void siriSend(unsigned v) {
@@ -76,7 +78,7 @@ static void siriButton(unsigned press,unsigned t) {
         siriDown=siriSent=false;
     }
 }
-static void button(unsigned kind,unsigned press) {
+static void button(unsigned kind,unsigned press,unsigned ticket) {
     if(told++<100) ihu_log(L"[wheel] button %u, %s",kind,press==0 ? L"down" : press==1 ? L"held" : L"up");
     if(press>2) return;
     const unsigned t=GetTickCount();
@@ -84,18 +86,24 @@ static void button(unsigned kind,unsigned press) {
     // 3 play or pause, 4 next, 5 previous, as shared::press has them
     const unsigned key=kind==0 ? 4 : kind==1 ? 5 : kind==2 ? 3 : 0;
     if(!key) return;
-    // The end of the press that was told already? While it is held that is said again and again.
-    const unsigned bit=1u<<kind;
-    const bool same=(held&bit) && t-heldAt[kind]<(kind==2 ? PlayHold : Tap);
-    if(press==1) { if(held&bit) heldAt[kind]=t; return; }
-    const bool now=press==0 || !same;
-    if(press==2) held&=~bit; else held|=bit;
-    heldAt[kind]=t;
-    if(now) shared::press(key);
+    MediaPress &state=media[kind];
+    if(press==0) {
+        state={ticket,t,true,true};
+        shared::press(key,ticket);
+    } else if(press==1) {
+        // A held report can be the first part we observe. Remember its session
+        // while still allowing a release-only tap within that same session.
+        if(!state.held) state={ticket,t,true,false};
+        else state.at=t;
+    } else {
+        const bool same=state.held && (state.ticket!=ticket || (state.down && t-state.at<(kind==2 ? PlayHold : Tap)));
+        state={};
+        if(!same) shared::press(key,ticket);
+    }
 }
 static void step() {
     if(!queue) return;
-    const unsigned tick=GetTickCount();
+    const unsigned tick=GetTickCount(),ticket=shared::keyTicket();
     if(siriDown && !siriSent && tick-siriAt>=SiriHold) { siriSent=true; siriSend(1); }
     if(siriSent && tick-siriAt>SiriLong) { siriSend(2); siriDown=siriSent=false; }
     unsigned written=queue[1];
@@ -117,7 +125,7 @@ static void step() {
     // It has to stay so for a moment: for an instant it is also so when the next question begins.
     for(int i=0;i<200;i++) if(queue[1]!=written || !same(read(),c)) return;
     last=now;
-    if(c.function==Key) button(c.kind,c.press);
+    if(c.function==Key) button(c.kind,c.press,ticket);
     else if(c.function==Screen) {
         if(screens++<60) ihu_log(L"[wheel] on the radio's screen: %u (3 is its own CarPlay)",c.kind);
         reopen::door=c.kind==Own ? GetTickCount()|1 : 0;
@@ -125,8 +133,22 @@ static void step() {
         ihu_log(L"[wheel] CarPlay was chosen, way %u",c.function);
         if(c.function==Icon) reopen::door=GetTickCount()|1;
         if(c.function==Chosen) reopen::chosen=GetTickCount()|1;
-        if(c.function==Chosen) shared::press(1);          // play, and never a pause
+        if(c.function==Chosen) shared::press(1,ticket);   // play, and never a pause
     }
+}
+static void idle() {
+    // Preserve known held buttons while disconnected. If the wheel reports
+    // their release here, the next release-only tap is free to begin anew.
+    if(queue) {
+        last=read();
+        if(last.function!=Key) last.kind=last.press=0;
+        else if(last.kind<3 && last.press<=2) {
+            MediaPress &state=media[last.kind];
+            if(last.press==2) state={};
+            else state={0,GetTickCount(),true,last.press==0};
+        }
+    }
+    siriDown=siriSent=false;
 }
 static void (*also)(bool here);                           // choice.h: another memory that is read along
 static DWORD run(void*) {
@@ -140,7 +162,7 @@ static DWORD run(void*) {
         if(also) also(quiet::wanted!=0);
         // Without a phone there is nobody to tell; what is asked then is passed over.
         if(quiet::wanted) { step(); Sleep(1); }
-        else { if(queue) last=read(); if(last.function!=Key) last.kind=last.press=0; held=0; siriDown=siriSent=false; Sleep(100); }
+        else { idle(); Sleep(100); }
     }
     return 0;
 }

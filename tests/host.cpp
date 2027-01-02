@@ -382,11 +382,11 @@ int main(int n,char **a) {
             for(unsigned v:{100u|200u<<10|1u<<20,300u|500u<<10|3u<<20,310u|510u<<10|3u<<20,310u|510u<<10,120u|220u<<10|1u<<20,600u|400u<<10|1u<<20|1u<<23}) shared::touch(v);
             shared::area->wantMain=1;
             for(unsigned key:{3u,4u,5u}) {
-                assert(shared::press(key));
+                assert(shared::press(key,shared::keyTicket()));
                 assert(shared::pressQt(key,shared::keyTicket()));
             }
         }
-        auto &a=*shared::area; if(shared::Microphone::rate(a.mic.ticket())==44100 && !a.mic.in) { const unsigned ticket=a.mic.ticket(); unsigned at=0; assert(a.mic.writable(ticket,at)>=1000); for(unsigned i=0;i<1000;i++) a.mic.data[(at+i)%shared::Microphone::Size]=(short)i; a.mic.commit(ticket,at+1000); a.taken=1; session::patience=700; }  static unsigned since_; if(a.taken==1 && !a.returned) { if(!since_) since_=GetTickCount(); if(GetTickCount()-since_>300) a.returned=1; } if(a.returned==1 && a.taken==1 && session::sound_==session::Theirs) a.taken=2; if(a.taken==2 && session::sound_==session::Taken) { a.taken=3; shared::press(3); } if(FILE *f=fopen((dir+"/stop").c_str(),"r")) { fclose(f); break; } }
+        auto &a=*shared::area; if(shared::Microphone::rate(a.mic.ticket())==44100 && !a.mic.in) { const unsigned ticket=a.mic.ticket(); unsigned at=0; assert(a.mic.writable(ticket,at)>=1000); for(unsigned i=0;i<1000;i++) a.mic.data[(at+i)%shared::Microphone::Size]=(short)i; a.mic.commit(ticket,at+1000); a.taken=1; session::patience=700; }  static unsigned since_; if(a.taken==1 && !a.returned) { if(!since_) since_=GetTickCount(); if(GetTickCount()-since_>300) a.returned=1; } if(a.returned==1 && a.taken==1 && session::sound_==session::Theirs) a.taken=2; if(a.taken==2 && session::sound_==session::Taken) { a.taken=3; shared::press(3,shared::keyTicket()); } if(FILE *f=fopen((dir+"/stop").c_str(),"r")) { fclose(f); break; } }
     session::finish();
     if(session::contact[0].down || session::contact[1].down) { puts("a finger stays down"); return 3; }
     std::ofstream(dir+"/sound",std::ios::binary).write((const char*)shared::area->sound[0].data,7680);

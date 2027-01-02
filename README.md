@@ -24,7 +24,7 @@
 > [!CAUTION]
 > **安装非官方软件可能永久损坏车机。** 本软件按原样提供，不附带任何担保，使用风险自负，作者不对任何损坏负责。
 >
-> 原工程主要在 2022 款沃尔沃 S60（IHU 3.2、12.3 英寸仪表盘）上验证。VoCarplay 首个测试版已完成本机回归与安装包校验，实车验证待完成。请在停车状态测试。
+> 原工程主要在 2022 款沃尔沃 S60（IHU 3.2、12.3 英寸仪表盘）上验证。VoCarplay 1.1.0 根据早期测试版的实车反馈修订了仪表及音频行为，具体实车表现待复测。请先在停车状态测试。
 
 > [!IMPORTANT]
 > **与沃尔沃、Apple、Google 无关。** 仓库中不包含任何车机固件、CarPlay 实现、密钥或证书。iPhone 由车机内置的认证芯片应答，所以只能在车里工作。让原车 CarPlay 安静的部分只对它所适配的 `DiPO.exe` 生效，其余情况保持原样并在报告中说明。
@@ -76,7 +76,9 @@ VoCarplay 实车测试版采用 U 盘部署包，安装步骤见下文。商店�
 
 ### 方式二：U 盘手动安装（本次测试版推荐）
 
-从 [VoCarplay Releases](https://github.com/wzuhyl/SensusCarPlay-Source/releases) 或开发分支的 [Build 工作流产物](https://github.com/wzuhyl/SensusCarPlay-Source/actions/workflows/build.yml) 获取对应版本的 `VoCarplay_v*.vbf`。安装 ZIP 内包含 VBF、SHA256 校验值及操作说明。将 VBF 放到 FAT32 U 盘的一个子文件夹。在车机停车状态下打开 **Homebrew → Repositories → Install from USB**，选择该文件并核对应用名 VoCarplay 与安装版本。Homebrew 会读取 VBF 的应用清单并处理安装记录。
+从 [VoCarplay Releases](https://github.com/wzuhyl/SensusCarPlay-Source/releases) 或开发分支的 [Build 工作流产物](https://github.com/wzuhyl/SensusCarPlay-Source/actions/workflows/build.yml) 获取对应版本的 `VoCarplay_v*.vbf`。安装 ZIP 内包含 VBF、SHA256 校验值及操作说明。在停车状态下停止旧版的连接，等待资源归还后退出应用。将 VBF 放到 FAT32 U 盘的一个子文件夹，打开 **Homebrew → Repositories → Install from USB**，选择该文件并核对应用名 VoCarplay 与安装版本。Homebrew 会读取 VBF 的应用清单并处理安装记录。
+
+如需回退，在 Homebrew 的 **Apps → Manage → Versions** 中选择保留的上一版本，或重新安装已验证的旧 VBF。Homebrew 的版本备份不包含配对与设置数据，请按需另行备份。
 
 ### 已安装的其他 CarPlay
 
@@ -88,7 +90,7 @@ VoCarplay 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，首�
 
 ### 版本号
 
-* 当前源码构建版本为 `84` / `1.0.34-vocarplay-beta6`，`31667039` 部署型 VBF 外壳字母为 `DW`。已公开发布的首个测试版为 `79` / `1.0.34-vocarplay-beta1`。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
+* 当前源码构建版本为 `85` / `1.1.0`，`31667039` 部署型 VBF 外壳字母为 `DX`。已公开发布的首个测试版为 `79` / `1.0.34-vocarplay-beta1`。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
 * 冷启动封装外壳版本字母：1.0.16 起不再提供新的冷启动封装（最后为 1.0.15 的 `ZZ`，外壳字母已用尽）；台账同样见 [docs/versioning.md](docs/versioning.md)。
 * 本 fork 固定使用 `0x000000EB`，其应用身份和数据目录独立于 CN 的 `0x000000EA` 与上游的 `0x000000E9`。
 

@@ -1,7 +1,14 @@
 // src/wheel.h and src/present.h against a pretended radio, which calls its own CarPlay as the real one does.
 #include <ihu/ihu.h>
 namespace quiet { static volatile int wanted,named; static volatile unsigned turn,titles; static volatile bool silent; }
-namespace shared { static struct { unsigned window,opened,reloaded,seen,wantFull,letting; } room_, *area=&room_; static std::vector<unsigned> pressed,siri; static void press(unsigned v) { pressed.push_back(v); } static void assist(unsigned v) { siri.push_back(v); } }
+namespace shared {
+static struct { unsigned window,opened,reloaded,seen,wantFull,letting; } room_, *area=&room_;
+static std::vector<unsigned> pressed,siri;
+static unsigned generation=1;
+static unsigned keyTicket() { return generation; }
+static bool press(unsigned v,unsigned ticket) { if(ticket!=generation || !(ticket&1)) return false; pressed.push_back(v); return true; }
+static void assist(unsigned v) { siri.push_back(v); }
+}
 #include "../src/wheel.h"
 #include "../src/present.h"
 static unsigned events[0x40010]; static int locks,rings; static bool free_=true,events_;
@@ -73,6 +80,28 @@ int main() {
     ask(0,{6}); assert(!reopen::door); ask(0,{3}); assert(reopen::door && p.size()==6); ask(0,{5}); assert(!reopen::door); ask(0,{3}); ask(6,{},2); assert(reopen::door); reopen::door=0;
     // It begins anew, with another number; what is not a queue is left alone
     list_[1+0x80/4]=4; name(3,"DIPO"); clock_+=4000; wheel::find(); assert(wheel::queue==q); assert(said.find("button 0, down")!=said.npos);
+    // A previously reported press must not arrive in the next events session
+    // as another tap when the wheel is released, even if no idle poll occurred.
+    p.clear(); ask(2,{2,0}); assert(p==V({3}));
+    shared::generation=2; wheel::idle(); shared::generation=3; clock_+=2000;
+    ask(2,{2,2}); assert(p==V({3}));
+    ask(2,{2,0}); ask(2,{2,2}); assert(p==V({3,3}));
+    ask(2,{0,0}); shared::generation=5; clock_+=1000;
+    ask(2,{0,2}); assert(p==V({3,3,4}));
+    // A press during negotiation is remembered until its release, but cannot
+    // be delivered before the events channel opens.
+    shared::generation=6; ask(2,{1,0}); shared::generation=7;
+    ask(2,{1,2}); assert(p==V({3,3,4}));
+    ask(6,{},2); ask(2,{1,2}); assert(p==V({3,3,4,5}));
+    // A held-only report from the previous connection is also stale. A held
+    // and a release within the new one still recover a missed beginning.
+    ask(2,{1,1}); shared::generation=9; ask(2,{1,2}); assert(p==V({3,3,4,5}));
+    ask(2,{1,1}); ask(2,{1,2}); assert(p==V({3,3,4,5,5}));
+    // When a known release is seen while idle it cannot suppress a subsequent
+    // unrelated release-only tap after the next connection.
+    ask(2,{2,0}); shared::generation=10;
+    q[1]=0; q[4]=2|7<<16; q[5]=2; q[6]=2; wheel::idle();
+    shared::generation=11; ask(6,{},2); ask(2,{2,2}); assert(p==V({3,3,4,5,5,3,3}));
     // The whole thread: a button without a phone is passed over
     p.clear(); quiet::wanted=0; tick=[] { static int n; ++n; if(n==3) { q[1]=0; q[4]=2|7<<16; q[5]=0; q[6]=0; } if(n==6) quiet::wanted=1; if(n==20) { q[4]=2|7<<16; q[5]=2; q[6]=0; } if(n==40) wheel::over=1; }; wheel::run(0); assert(p==V({3}));
     // The radio is told once, a short break is no news, and at the end it is taken back
