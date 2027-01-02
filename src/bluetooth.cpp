@@ -38,7 +38,7 @@ extern "C" int ihu_main(void) {
     DeleteFileW(file);
     ihu_log_to_file(file);
     begun=GetTickCount();
-    ihu_log(L"[bluetooth] " APP_PREFIX_W L" 1.1.0");
+    ihu_log(L"[bluetooth] " APP_PREFIX_W L" 1.1.0-beta");
     static const wchar_t *const reports[]={L"bluetooth.txt"};
     live::begin(base,reports,1,0);
     source::repair(base);                                 // a test cut short last time may have left the car's internet switched

@@ -18,7 +18,11 @@ This fork also isolates microphone capture across sessions, stops capture after 
 
 这只是绕行办法，不一定每台车都有效。如果无效，请带上车型与年份、IHU 版本、iOS 版本，以及 **工程模式 → 保存日志到 U 盘** 的日志报告到 [本 fork](https://github.com/wzuhyl/SensusCarPlay-Source) 反馈。
 
-## 1.1.0 — Vehicle test release
+## 1.1.0-beta — Vehicle test prerelease
+
+USB test prerelease for IHU 3.2, app version 86, package ID `0x000000EB`, deployment part `31667039` version `DY`. This build carries the reviewed navigation, instrument display, audio, media-key and dual-display icon changes under the explicit beta version name. Install through Homebrew and verify the changes while parked.
+
+## 1.1.0 — Initial vehicle test build
 
 USB test release for IHU 3.2, app version 85, package ID `0x000000EB`, deployment part `31667039` version `DX`. It includes the instrument settings, audio tail and media mixing fixes, widened display range, dual-input media keys and new dual-display navigation icon from the subsequent VoCarplay betas. Wheel notifications belonging to an earlier events session are discarded. Install through Homebrew and verify the changes while parked. Vehicle confirmation of the navigation app and audio driver behaviour is still pending.
 
