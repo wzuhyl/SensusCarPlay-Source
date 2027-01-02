@@ -405,9 +405,8 @@ public:
     if (root) root->setProperty(name, QVariant(text(v)));
   }
   void showAoa() { set("aoaState",(int)aoaprobe::state); set("aoaStage",(int)aoaprobe::stage); }
-  // Which of the radio's outputs our sound goes to when the radio cannot be asked for CarPlay as its source
-  // (voice.h), kept for the next start. RouteNav keeps music on the media output and sends directions to
-  // RG Output2 through the radio's own Notice; RouteMedia/RouteVoice keep the 1.0.33 navigation-source path.
+  // Store the audio route. RouteMedia mixes directions and music; RouteNav uses
+  // the radio's own Notice, and RouteVoice uses the guidance path over media.
   void setRoute(int r) {
     if(r<voice::RouteNav || r>voice::RouteVoice) return;
     const wchar_t *oldFile=boot::in(g_base,L"music-old"),*voiceFile=boot::in(g_base,L"audio-voice");
@@ -415,7 +414,7 @@ public:
     if(r==voice::RouteNav) { done=boot::put(oldFile,4); DeleteFileW(voiceFile); }
     else if(r==voice::RouteVoice) { DeleteFileW(oldFile); done=boot::put(voiceFile,4); }
     else { DeleteFileW(oldFile); DeleteFileW(voiceFile); }
-    voice::route=r;
+    voice::selectRoute(r);
     voice::retryNav();
     ihu_log(L"[host] CarPlay sound goes to %s%s",r==voice::RouteNav ? L"the original navigation output" : r==voice::RouteVoice ? L"the assistant's output" : L"the media output",done ? L"" : L", it could not be kept");
     set("audioRoute",r);
@@ -656,8 +655,8 @@ if(what==22) {
     {
       const bool oldMusic=boot::there(boot::in(g_base,L"music-old"));
       const bool voiceRoute=boot::there(boot::in(g_base,L"audio-voice"));
-      voice::route=voiceRoute ? voice::RouteVoice : oldMusic ? voice::RouteNav : voice::RouteMedia;
-      set("audioRoute",(int)voice::route);
+      voice::selectRoute(voiceRoute ? voice::RouteVoice : oldMusic ? voice::RouteNav : voice::RouteMedia);
+      set("audioRoute",voice::selectedRoute());
       set("oldMusic",oldMusic ? 1 : 0);
     }
     {

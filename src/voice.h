@@ -163,8 +163,8 @@ static int level=256;
 // and the fallback that mixes them into our sound go through fill(), so the same level applies to both.
 static const int duckSteps[4]={256,162,90,45};
 static volatile int duckLow=90;
-// The directions worker has stream 101 while music plays on the media output. Both its short-sound
-// output (guidance source 21) and the original-car Notice path have the same ownership rules.
+// With a separate directions route, the directions worker owns stream 101 while music plays.
+// The guidance source and original-car Notice have the same ownership rules.
 // Publish the opportunity to take the stream and its ownership in one atomic word. Stopping either
 // cancels an unclaimed opportunity or waits for the worker to finish every buffer and Notice call.
 enum : unsigned { NavRetry=30000, NavRetrySoon=1000 };
@@ -199,18 +199,24 @@ static struct NavSplit {
         if((refusedRoute<0 || refusedRoute==r) && now-__atomic_load_n(&failedAt,__ATOMIC_RELAXED)<NavRetry) return false;
         return change(Fallback,Available);
     }
-    void stop() {
+    // The media mixer can ask the worker to hand back stream 101 without
+    // stopping music while its remaining output buffers are being played.
+    void requestMixed() {
         for(;;) {
             const unsigned was=get();
-            if(was==Mixed) return;
-            if((was==Available || was==Fallback) && change(was,Mixed)) return;
-            if(was==Working) change(Working,Stopping);
-            else if(was==Stopping) Sleep(3);
+            if(was==Mixed || was==Stopping) return;
+            if(change(was,was==Working ? Stopping : Mixed)) return;
         }
+    }
+    void stop() {
+        requestMixed();
+        while(get()!=Mixed) Sleep(3);
     }
 } navSplit;
 enum AudioRoute { RouteNav=0, RouteMedia=1, RouteVoice=2 };
-static volatile int route=RouteMedia;                     // selected radio output (qml/main.qml, main.cpp)
+static int route=RouteMedia;                              // selected radio output (qml/main.qml, main.cpp)
+static int selectedRoute() { return __atomic_load_n(&route,__ATOMIC_ACQUIRE); }
+static void selectRoute(int value) { __atomic_store_n(&route,value,__ATOMIC_RELEASE); }
 static unsigned waiting(int i) {
     Sound &s=area->sound[i];
     Sound::View v;
@@ -650,9 +656,9 @@ static int notChosen(unsigned now,unsigned at) {
 static void askBack() { ihu_log(L"[lent] the radio has given the sound to source %x by itself: it is asked back",area->source&255); __atomic_store_n(&area->regain,area->regain+1,__ATOMIC_RELEASE); }
 // Music on the output for media, as the radio's own CarPlay plays it: DiPOAdapter.dll takes "Compress Audio Output" for music and "RG Output",
 // the one for directions, for short sounds only. The radio is asked for nothing but CarPlay as its source (route.h).
-// With the media output available, RouteNav uses the original-car Notice for directions.
-// RouteMedia and RouteVoice use the HMI guidance source. Without the media output,
-// the route also selects the radio's fallback short-sound or voice output.
+// RouteMedia mixes directions into the media output. RouteNav uses the original-car
+// Notice and RouteVoice uses the HMI guidance source while music plays there.
+// Without the media output, the route also selects the fallback short-sound or voice output.
 // mediaBad: the output for media took nothing although CarPlay was the source
 enum : unsigned { SourceMost=2000 };
 static bool mediaBad;
@@ -688,9 +694,10 @@ static bool playLent() {
     bool lent_=false;
     if(!media) { if(!lent::start(kind)) return false; lent_=true; }
     const unsigned second=media || s.call ? named(L"RG Output") : output,began=GetTickCount();
-    unsigned d=media ? output : named(s.call || route==RouteVoice ? L"Voice Output" : L"RG Output"),heard=lent::answers,source=area->source;
+    const int selected=selectedRoute();
+    unsigned d=media ? output : named(s.call || selected==RouteVoice ? L"Voice Output" : L"RG Output"),heard=lent::answers,source=area->source;
     if(d==~0u) d=device(4);
-    if(s.kind==1) ihu_log(L"[lent] music goes to the output for %s",media ? L"media" : route==RouteVoice ? L"the assistant" : L"short sounds");
+    if(s.kind==1) ihu_log(L"[lent] music goes to the output for %s",media ? L"media" : selected==RouteVoice ? L"the assistant" : L"short sounds");
     bool stuck=false,arrived=(source&255)==0x5d;          // the radio's source is CarPlay
     unsigned changed=0,backAt=0;                          // when it went to another one; when it was asked back
     const Format tries[]={{1,(WORD)s.channels,s.rate,s.rate*s.channels*2,(WORD)(s.channels*2),16,0},{1,2,48000,192000,4,16,0},{1,2,44100,176400,4,16,0}};
@@ -718,7 +725,7 @@ next:
     }
     if(media) {
         if(!notice.close()) { closeOutput(out,header,0,false); return false; }
-        navSplit.start(turn);
+        if(selectedRoute()!=RouteMedia) navSplit.start(turn);
     }
     c=tries[k].channels; rate=tries[k].rate;
     const unsigned part=s.call ? rate/100 : (unsigned)Frames; // short ones for a call: nobody likes to be answered late
@@ -739,7 +746,24 @@ next:
         if(turnSeen!=turn) break;                         // the next one asks for itself
         const unsigned now=GetTickCount();
         if(in!=s.in) { in=s.in; came=now; }
-        if(!s.on) { if(!ended) ended=now|1; if(waiting(0)<2 || (int)(now-ended)>1000) break; }
+        const int routeNow=selectedRoute();
+        const bool mixDirections=media && routeNow==RouteMedia;
+        if(media) {
+            if(mixDirections) navSplit.requestMixed();
+            else if(s.on) {
+                const bool talking=promptWanted(true);
+                if(navSplit.get()==NavSplit::Mixed && !talking) navSplit.start(turn);
+                else navSplit.retry(now,talking,routeNow);
+            }
+        }
+        // Pausing music must not close its output underneath a mixed prompt.
+        // While the independent worker is handing over, only it may inspect PCM.
+        const bool playingDirections=mixDirections && (!s.on || now-came>silent) &&
+            (navSplit.split() || promptWanted(true) || promptPending());
+        if(!s.on) {
+            if(!ended) ended=now|1;
+            if((waiting(0)<2 || (int)(now-ended)>1000) && !playingDirections) break;
+        } else ended=0;
         // The driver has chosen something else, the radio for example. The first second may still be our own doing.
         if(s.kind==1 && area->source!=source) {
             const unsigned asked=__atomic_load_n(&area->asked,__ATOMIC_ACQUIRE);
@@ -752,9 +776,8 @@ next:
         if(lost) { ihu_log(L"[lent] the car plays another source now"); wanted=false; __atomic_store_n(&area->taken,area->taken+1,__ATOMIC_RELEASE); break; }
         if(heard!=lent::answers) { heard=lent::answers; ihu_log(L"[lent] the radio has something to say"); }
         // The phone sends all the time. Without this the radio would stay quiet when the receiver has gone.
-        if(now-came>silent) { ihu_log(L"[lent] nothing comes from the phone"); wanted=false; break; }
+        if(now-came>silent && !playingDirections) { ihu_log(L"[lent] nothing comes from the phone"); wanted=false; break; }
         if(!(*flags&Done)) { Sleep(3); i=(i+Buffers-1)%Buffers; continue; }
-        if(media) navSplit.retry(now,promptWanted(true),__atomic_load_n(&route,__ATOMIC_ACQUIRE));
         fill(mixed,rate,Both,part);
         for(unsigned n=0;n<part;n++) if(c==2) { samples[i][2*n]=mixed[2*n]; samples[i][2*n+1]=mixed[2*n+1]; } else samples[i][n]=(short)((mixed[2*n]+mixed[2*n+1])/2);
         if(sessionGone()) break;
@@ -777,9 +800,63 @@ next:
     ihu_log(L"[lent] over after %u parts, the car's sound is %s",written,ours ? L"ours" : L"another's");
     return good;
 }
+// CarPlay can remain the selected audio source while the music stream is
+// paused or absent. Play its directions on that same media device in RouteMedia.
+// If the radio is playing another source or the output fails, directions()
+// still has the existing short-sound path available.
+static bool mediaPromptReady() {
+    return selectedRoute()==RouteMedia && carPlays() && !mediaBad && !sessionGone() && !blocked() && !wanted && !ours;
+}
+static bool playMediaPrompt() {
+    if(!mediaPromptReady()) return false;
+    if(!keepLead() && !promptWanted(true)) return true;
+    const unsigned d=named(L"Compress Audio Output");
+    if(d==~0u) return false;
+    alignas(64) static short samples[Buffers][Frames*2]; static Header header[Buffers];
+    const unsigned rates[]={48000,44100};
+    HANDLE out=0; unsigned rate=0;
+    for(unsigned hz:rates) {
+        const Format f={1,2,hz,hz*4,4,16,0};
+        HANDLE h=0;
+        const int e=wOpen(&h,d,&f,0,0,0);
+        ihu_log(L"[sound] directions on the media output %u at %u Hz: %d (0 is good)",d,hz,e);
+        if(!e) { out=h; rate=hz; break; }
+    }
+    if(!out) return false;
+    const unsigned prepared=prepareOutput(out,header,samples,Frames*4);
+    bool good=prepared==Buffers,attempted=false,rendered=false;
+    // An idle media device can open successfully yet take no buffers. Check
+    // that it takes a silent one before consuming any of the first word.
+    if(good && mediaPromptReady()) {
+        memset(samples[0],0,sizeof samples[0]); header[0].flags&=~(DWORD)Done;
+        attempted=true;
+        const int e=wWrite(out,&header[0],sizeof(Header));
+        if(e) { ihu_log(L"[sound] the media output did not take its first buffer: %d",e); good=false; }
+    }
+    for(unsigned i=0;good;i=(i+1)%Buffers) {
+        volatile DWORD *flags=&header[i].flags;
+        const unsigned began=GetTickCount();
+        while(!(*flags&Done) && mediaPromptReady()) {
+            if(GetTickCount()-began>=250) { ihu_log(L"[sound] the media output stopped taking directions"); good=false; break; }
+            Sleep(3);
+        }
+        if(!good || !mediaPromptReady()) break;
+        look();
+        if(!mediaPromptReady() || (!promptWanted(true) && !promptPending())) break;
+        fill(samples[i],rate,DirectionsOnly);
+        if(sessionGone()) break;
+        *flags&=~(DWORD)Done;
+        attempted=rendered=true;
+        const int e=wWrite(out,&header[i],sizeof(Header));
+        if(e) { ihu_log(L"[sound] writing directions to media: %d",e); good=false; break; }
+    }
+    if(good && rendered && !sessionGone() && carPlays() && !drainOutput(header,prepared) && !sessionGone()) good=false;
+    return closeOutput(out,header,prepared,attempted) && good;
+}
 // True: the directions stream is taken care of. Idle trimming preserves any words.
 static bool directions() {
     if(navSplit.split()) return true;   // the directions worker owns the stream then
+    if(playMediaPrompt() || wanted || ours) return true;
     if(!notice.allowed() || !lent::ready()) return false;
     for(;;) {
         if(!notice.play(~0u)) return false;
@@ -1097,7 +1174,13 @@ static DWORD navWorker(void*) {
         navsource::reap();
         if(stopping()) continue;
         if(!navSplit.claim()) continue;
-        const int r=__atomic_load_n(&route,__ATOMIC_ACQUIRE);
+        const int r=selectedRoute();
+        // The setting can change after the mixer published an opportunity to
+        // split. Hand it straight back without trimming PCM or requesting sound.
+        if(r==RouteMedia) {
+            navSplit.requestMixed(); navSplit.complete(true);
+            continue;
+        }
         bool split=!blocked(),transient=false;
         if(split && navSplit.running()) {
             scanVoice();

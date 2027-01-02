@@ -29,6 +29,7 @@ run voice-media "$T/voice" media
 run voice-notice "$T/voice" notice
 run voice-nav "$T/voice" nav
 run voice-nav-tail "$T/voice" nav-tail
+run voice-media-directions "$T/voice" media-directions
 run voice-cleanup "$T/voice" cleanup
 run voice-parallel-mix "$T/voice" parallel-mix
 run voice-handoff "$T/voice" handoff
