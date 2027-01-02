@@ -28,6 +28,7 @@ run voice-lent "$T/voice" lent
 run voice-media "$T/voice" media
 run voice-notice "$T/voice" notice
 run voice-nav "$T/voice" nav
+run voice-nav-tail "$T/voice" nav-tail
 run voice-cleanup "$T/voice" cleanup
 run voice-parallel-mix "$T/voice" parallel-mix
 run voice-handoff "$T/voice" handoff

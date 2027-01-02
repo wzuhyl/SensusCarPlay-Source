@@ -99,8 +99,10 @@ static bool wanted;                                       // the phone plays, an
 static bool lendable() { const Sound &s=area->sound[0]; return lendNew && s.on && (s.kind!=1 || ((refused || area->routed) && wanted)) && (s.call || !ours) && lent::ready(); }
 // When something was last heard of the directions: their stream begins before the voice and stays after it.
 static unsigned voiceAt,voiceScanned,voiceTurn;
-enum : int { VoiceEnd=400, DuckSilence=2000, DuckMost=20000 };
-static bool voiceHeard() { const unsigned at=__atomic_load_n(&voiceAt,__ATOMIC_ACQUIRE); return at && (int)(GetTickCount()-at)<VoiceEnd; }
+enum : int { VoiceEnd=400, PromptTail=900, PreopenMost=500, DuckSilence=2000, DuckMost=20000, VoiceThreshold=400 };
+static bool audible(int sample) { return sample>VoiceThreshold || sample<-VoiceThreshold; }
+static void noteVoice() { __atomic_store_n(&voiceAt,GetTickCount()|1,__ATOMIC_RELEASE); }
+static bool voiceHeard(int ms=VoiceEnd) { const unsigned at=__atomic_load_n(&voiceAt,__ATOMIC_ACQUIRE); return at && (int)(GetTickCount()-at)<ms; }
 // The phone wants quiet for a voice. Not for ever: its word that it is over may be lost.
 static bool ducked() {
     const unsigned d=__atomic_load_n(&area->duck,__ATOMIC_ACQUIRE),now=GetTickCount(),at=__atomic_load_n(&voiceAt,__ATOMIC_ACQUIRE);
@@ -111,24 +113,32 @@ static bool ducked() {
 // stream staying open after the voice, must not keep our music low until navigation ends: without any content in the
 // directions stream the music comes back by itself (a prompt is over, not the navigation).
 static bool voiceNow() { return voiceHeard(); }
-// While the radio plays a source of its own, its Notice may stay over a pause while the phone has asked for quiet.
-static bool heldNow() { return voiceHeard() || (ducked() && area->sound[1].on); }
+// The independent output needs a longer hangover than the local music duck.
+// Over music, a fresh duck request can open Notice ahead of the first sample;
+// a stale request must not hold the radio quiet indefinitely.
+static bool promptWanted(bool overMedia) {
+    if(voiceHeard(PromptTail)) return true;
+    if(!__atomic_load_n(&area->sound[1].on,__ATOMIC_ACQUIRE)) return false;
+    if(!overMedia) return ducked();
+    const unsigned d=__atomic_load_n(&area->duck,__ATOMIC_ACQUIRE);
+    return d && (int)(GetTickCount()-d)<PreopenMost;
+}
 static void scanVoice() {
     Sound &s=area->sound[1];
     Sound::View v;
     if(!s.view(v)) return;
-    if(voiceTurn!=v.turn) {
-        voiceTurn=v.turn;
-        voiceScanned=s.startAt(v,__atomic_load_n(&s.out,__ATOMIC_ACQUIRE));
-    }
+    const unsigned out=s.startAt(v,__atomic_load_n(&s.out,__ATOMIC_ACQUIRE));
     const unsigned in=__atomic_load_n(&s.in,__ATOMIC_ACQUIRE);
-    if(in-voiceScanned>Sound::Size) voiceScanned=in-Sound::Size;
+    if(in-out>Sound::Size || !s.still(v)) return;
+    if(voiceTurn!=v.turn || in-voiceScanned>in-out) {
+        voiceTurn=v.turn;
+        voiceScanned=out;
+    }
     bool heard=false;
     for(;voiceScanned!=in;voiceScanned++) {
-        const int v=s.data[voiceScanned%Sound::Size];
-        if(v>400 || v<-400) heard=true;
+        if(audible(s.data[voiceScanned%Sound::Size])) heard=true;
     }
-    if(heard && s.still(v)) __atomic_store_n(&voiceAt,GetTickCount()|1,__ATOMIC_RELEASE);
+    if(heard && s.still(v)) noteVoice();
 }
 // Looks at what has come, before it is played
 static void scan(const Sound::View &v) {
@@ -157,7 +167,7 @@ static volatile int duckLow=90;
 // output (guidance source 21) and the original-car Notice path have the same ownership rules.
 // Publish the opportunity to take the stream and its ownership in one atomic word. Stopping either
 // cancels an unclaimed opportunity or waits for the worker to finish every buffer and Notice call.
-enum : unsigned { NavRetry=30000 };
+enum : unsigned { NavRetry=30000, NavRetrySoon=1000 };
 static struct NavSplit {
     enum : unsigned { Mixed, Available, Working, Stopping, Fallback };
     unsigned state,turn,failedAt;
@@ -173,9 +183,10 @@ static struct NavSplit {
         return __atomic_compare_exchange_n(&state,&from,to,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     }
     bool claim() { return change(Available,Working); }
-    void complete(bool again,int r=-1) {
+    void complete(bool again,int r=-1,bool transient=false) {
         if(!again) {
-            __atomic_store_n(&failedAt,GetTickCount(),__ATOMIC_RELAXED);
+            const unsigned now=GetTickCount();
+            __atomic_store_n(&failedAt,transient ? now-(NavRetry-NavRetrySoon) : now,__ATOMIC_RELAXED);
             __atomic_store_n(&failedRoute,r,__ATOMIC_RELAXED);
         }
         if(!change(Working,again ? Available : Fallback)) change(Stopping,Mixed);
@@ -224,14 +235,18 @@ static bool add(int i,int *mix,unsigned rate,int loud,int endLevel,unsigned fram
     if(!s.still(v)) return false;
     if(p.turn!=v.turn) {
         p.turn=v.turn; p.on=p.trimmed=false; p.pos=0;
+        p.came=GetTickCount();
         s.accept(v,out);
     }
     const unsigned c=v.channels,from=v.rate;
     if(p.in!=in) { p.in=in; p.came=GetTickCount(); }
-    // The last sample waits for a next one; it is not something to play.
     if(!c || c>2 || from<8000 || from>48000 || in-out>Sound::Size) { p.on=false; return false; }
     unsigned have=(in-out)/c;
-    if(have<2) { p.on=false; return false; }
+    // Use the last frame itself for interpolation on a finished prompt. The
+    // phone may also leave an idle stream open, so flush its lone look-ahead
+    // frame once no more PCM has arrived for the jitter-buffer waiting time.
+    const bool flushTail=i==1 && (!__atomic_load_n(&s.on,__ATOMIC_ACQUIRE) || GetTickCount()-p.came>=100);
+    if(!have || (have<2 && !flushTail)) { p.on=false; return false; }
     if(!p.on) { if(have<from*8/100 && __atomic_load_n(&s.on,__ATOMIC_ACQUIRE) && GetTickCount()-p.came<100) return false; p.on=true; p.pos=0; }
     // What has piled up in a call while the outputs were asked for would delay all of it.
     if(v.call && !p.pos && !p.trimmed) { p.trimmed=true; if(have>from/5) { const unsigned cut=have-from/10; out+=cut*c; have-=cut; } }
@@ -241,12 +256,14 @@ static bool add(int i,int *mix,unsigned rate,int loud,int endLevel,unsigned fram
     // Interpolate the gain across the buffer so short fades do not step every 10 ms.
     int gain=loud<<16;
     const int delta=loud==endLevel ? 0 : (endLevel-loud)*65536/(int)frames;
+    bool heard=false;
     for(unsigned k=0;k<frames;k++) {
-        if(have<2) { p.on=false; if(__atomic_load_n(&s.on,__ATOMIC_ACQUIRE)) __atomic_add_fetch(&area->gaps,1u,__ATOMIC_RELAXED); break; }
-        const unsigned at=out; const int f=(int)(p.pos>>8);
-        const int a=s.data[at%Sound::Size],b=s.data[(at+c)%Sound::Size],left=a+((b-a)*f>>8);
+        if(!have || (have<2 && !flushTail)) { p.on=false; if(__atomic_load_n(&s.on,__ATOMIC_ACQUIRE)) __atomic_add_fetch(&area->gaps,1u,__ATOMIC_RELAXED); break; }
+        const unsigned at=out,next=have>1 ? at+c : at; const int f=(int)(p.pos>>8);
+        const int a=s.data[at%Sound::Size],b=s.data[next%Sound::Size],left=a+((b-a)*f>>8);
         int right=left;
-        if(c==2) { const int x=s.data[(at+1)%Sound::Size],y=s.data[(at+3)%Sound::Size]; right=x+((y-x)*f>>8); }
+        if(c==2) { const int x=s.data[(at+1)%Sound::Size],y=s.data[(next+1)%Sound::Size]; right=x+((y-x)*f>>8); }
+        if(i && (audible(left) || audible(right))) heard=true;
         gain+=delta; loud=(gain+32768)>>16;
         mix[2*k]+=left*loud>>8; mix[2*k+1]+=right*loud>>8;
         p.pos+=step;
@@ -257,6 +274,9 @@ static bool add(int i,int *mix,unsigned rate,int loud,int endLevel,unsigned fram
     }
     // The receiver cannot overwrite any of the samples read above until this publish.
     __atomic_store_n(&s.out,out,__ATOMIC_RELEASE);
+    // A queued prompt may be rendered hundreds of milliseconds after arrival.
+    // Keep the duck and the output lifetime tied to its actual consumption too.
+    if(heard && s.still(v)) noteVoice();
     return true;
 }
 enum Streams { Both, MainOnly, DirectionsOnly };
@@ -310,6 +330,20 @@ static bool closeOutput(HANDLE out,Header *header,unsigned prepared,bool attempt
     if((e=wClose(out))) return outputError(L"waveOutClose",e);
     return true;
 }
+// Six 480-frame buffers can take 360 ms at the slowest supported output rate.
+enum : unsigned { WaveDrainMost=500 };
+// Wait for all submitted buffers together. Closing a speaking output with
+// waveOutReset alone cuts samples that were accepted by the driver but not played.
+static bool drainOutput(Header *header,unsigned prepared) {
+    const unsigned began=GetTickCount();
+    for(;;) {
+        bool done=true;
+        for(unsigned i=0;i<prepared;i++) if(!(__atomic_load_n(&header[i].flags,__ATOMIC_ACQUIRE)&Done)) { done=false; break; }
+        if(done) return true;
+        if(sessionGone() || blocked() || GetTickCount()-began>=WaveDrainMost) return false;
+        Sleep(3);
+    }
+}
 static void acceptBoundary(Sound &s,const Sound::View &v) {
     if(__atomic_load_n(&s.accepted,__ATOMIC_ACQUIRE)==v.turn) return;
     const unsigned out=s.startAt(v,__atomic_load_n(&s.out,__ATOMIC_ACQUIRE));
@@ -332,8 +366,8 @@ static void look() {
     if(!navSplit.split()) {
         Sound &directions=area->sound[1]; Sound::View next;
         if(directions.view(next)) acceptBoundary(directions,next);
+        scanVoice();
     }
-    scanVoice();
 }
 // Is the car in a call of its own? Then it keeps its second output.
 static void check() {
@@ -375,19 +409,47 @@ static unsigned named(const wchar_t *what) {
     told=true;
     return found;
 }
-// The stream can send silence for minutes. Keep a little before the first word.
-static void trimDirections(bool dropEnded) {
+// The stream can send silence for minutes. Keep a little silence before the
+// first word, but never discard an unread voiced frame to make room for it.
+static bool bufferedDirections(bool trim=false) {
     Sound &s=area->sound[1]; Sound::View v;
-    if(!s.view(v) || !v.channels || v.channels>2) return;
+    if(!s.view(v) || !v.channels || v.channels>2 || !v.rate) return false;
     unsigned out=s.startAt(v,__atomic_load_n(&s.out,__ATOMIC_ACQUIRE));
     const unsigned have=__atomic_load_n(&s.in,__ATOMIC_ACQUIRE)-out;
-    const bool ended=dropEnded && !__atomic_load_n(&s.on,__ATOMIC_ACQUIRE);
-    if(have>Sound::Size || !s.still(v)) return;
-    const unsigned frames=have/v.channels,keep=ended ? 0 : v.rate/10;
-    if(frames>keep) out+=(frames-keep)*v.channels;
-    s.accept(v,out);
+    if(have>Sound::Size || !s.still(v)) return false;
+    const unsigned frames=have/v.channels;
+    unsigned quiet=0;
+    for(;quiet<frames;quiet++) {
+        const unsigned at=out+quiet*v.channels;
+        if(audible(s.data[at%Sound::Size]) || (v.channels==2 && audible(s.data[(at+1)%Sound::Size]))) break;
+    }
+    if(!s.still(v)) return false;
+    const bool heard=quiet<frames;
+    if(heard) noteVoice();
+    if(trim) {
+        const bool ended=!__atomic_load_n(&s.on,__ATOMIC_ACQUIRE);
+        // During a handoff the remaining part of a recent phrase can be very
+        // quiet. Preserve it even when it no longer crosses the speech threshold.
+        const unsigned keep=!heard && voiceHeard(PromptTail) ? frames : ended && !heard ? 0 : v.rate/10;
+        if(quiet>keep) out+=(quiet-keep)*v.channels;
+        s.accept(v,out);
+    }
+    return heard;
 }
-static void keepLead() { trimDirections(true); }
+static bool keepLead() { return bufferedDirections(true); }
+// Once playback has started, finish even quiet trailing frames of an ended
+// stream before returning the output to the car.
+static bool promptPending() {
+    return bufferedDirections() || (!__atomic_load_n(&area->sound[1].on,__ATOMIC_ACQUIRE) && waiting(1));
+}
+// While the radio is still deciding, preserve headroom for the following
+// packets. Hand the prompt back to the media mixer before the ring fills.
+static bool directionsUnderPressure() {
+    Sound &s=area->sound[1]; Sound::View v;
+    if(!s.view(v)) return false;
+    const unsigned out=s.startAt(v,__atomic_load_n(&s.out,__ATOMIC_ACQUIRE));
+    return s.still(v) && __atomic_load_n(&s.in,__ATOMIC_ACQUIRE)-out>=Sound::Size*3/4;
+}
 static unsigned noticeFails;
 // The radio's CarPlay speaks on RG Output2 and asks for a plain notice. Feed it from
 // its own thread, with its own buffers and clock: neither its reply nor a slow output
@@ -396,23 +458,26 @@ static struct Notice {
     alignas(64) short samples[Buffers][Frames*2];
     Header header[Buffers];
     HANDLE out;
-    unsigned device,rate,prepared,written,idle,last;
-    bool active,mixPrompt,attempted;
+    unsigned device,rate,prepared,written,began,last;
+    bool active,attempted,retrySoon;
     // The phone can restart either audio stream many times in one session.
     // A restarted receiver can reuse the same session number.
     unsigned run,session;
     bool allowed() {
         const unsigned r=area->status.run,s=area->status.session;
         if(run!=r || session!=s) {
-            close(); run=r; session=s;
-            noticeFails=0; mixPrompt=false;
+            if(!close()) return false;
+            run=r; session=s; noticeFails=0; retrySoon=false;
         }
-        return noticeFails<2;
+        return !blocked() && noticeFails<2;
     }
-    bool close() {
+    bool close(bool drain=false) {
         bool closed=true;
         if(out) {
-            closed=closeOutput(out,header,prepared,attempted);
+            if(drain && attempted && !sessionGone() && !drainOutput(header,prepared) && !sessionGone()) {
+                ihu_log(L"[voice] timed out waiting for the last output buffers"); closed=false;
+            }
+            closed=closeOutput(out,header,prepared,attempted) && closed;
             out=0; prepared=0; attempted=false;
         }
         if(active) {
@@ -443,26 +508,49 @@ static struct Notice {
         last=GetTickCount();
         return true;
     }
-    bool fail() { close(); ++noticeFails; return false; }
-    bool play(unsigned mainDevice) {
-        if(blocked() || stopping()) { close(); return false; }
-        const unsigned now=GetTickCount();
+    bool fail() { retrySoon=false; close(); ++noticeFails; return false; }
+    bool temporaryFallback() { retrySoon=true; close(); return false; }
+    bool play(unsigned mainDevice,bool overMedia=false) {
+        if(blocked()) { close(); return false; }
+        if(sessionGone()) { close(); return true; }
+        if(overMedia && !navSplit.running()) return true;
+        scanVoice();
         if(!active) {
-            if(!heldNow()) { keepLead(); return true; }
-            if(!lent::ready() || !lent::available()) return fail();
+            retrySoon=false;
+            const bool queued=keepLead();
+            if(!queued && !promptWanted(overMedia)) return true;
+            if(!lent::ready()) return fail();
+            const unsigned waitingSince=GetTickCount();
+            while(!lent::available()) {
+                if(sessionGone() || (overMedia && !navSplit.running())) return true;
+                if(directionsUnderPressure() || GetTickCount()-waitingSince>=250) {
+                    ihu_log(L"[voice] the previous audio loan is still returning; this prompt stays buffered for the media output");
+                    return temporaryFallback();
+                }
+                scanVoice(); Sleep(5);
+            }
             device=named(L"RG Output2");
             if(device==~0u || (mainDevice!=~0u && device==mainDevice)) return fail();
+            if(sessionGone() || (overMedia && !navSplit.running())) return true;
             if(!lent::request(lent::Notice)) return fail();
-            idle=now; written=0; active=true;
+            began=GetTickCount(); written=0; active=true;
         }
-        if(heldNow()) idle=now;
         if(!out) {
             const lent::Reply reply=lent::poll();
-            if(reply==lent::Pending && GetTickCount()-lent::asked<500) return true;
+            if(reply==lent::Pending && GetTickCount()-lent::asked<500) {
+                if(directionsUnderPressure()) { ihu_log(L"[voice] the directions buffer is filling while the radio answers"); return temporaryFallback(); }
+                return true;
+            }
             if(reply!=lent::Granted || !open()) return fail();
         }
-        // Only a completed prompt clears a failure. A pending request or silence cannot.
-        if(now-idle>300) { if(written) noticeFails=0; close(); return true; }
+        // End the Notice only after its hangover, with no unread audible audio
+        // and all submitted headers played. If another sentence arrives while
+        // the driver drains, the existing Notice and output can be reused.
+        if(GetTickCount()-began>=PromptTail && !promptWanted(overMedia) && !promptPending()) {
+            if(!drainOutput(header,prepared)) { if(sessionGone()) { close(); return true; } return fail(); }
+            scanVoice();
+            if(!promptWanted(overMedia) && !promptPending()) { if(written) noticeFails=0; return close(); }
+        }
         for(unsigned n=0;n<Buffers;n++) {
             const unsigned i=written%Buffers;
             Header &h=header[i];
@@ -471,9 +559,11 @@ static struct Notice {
                 if(GetTickCount()-last>250) { ihu_log(L"[voice] the output has stopped taking anything"); return fail(); }
                 break;
             }
-            if(sessionGone()) { close(); return false; }
+            if(sessionGone()) { close(); return true; }
+            if(overMedia && !navSplit.running()) return true;
             fill(samples[i],rate,DirectionsOnly);
-            if(sessionGone()) { close(); return false; }
+            if(sessionGone()) { close(); return true; }
+            // A normal handoff still submits the buffer just consumed by this owner.
             *flags&=~(DWORD)Done;
             attempted=true;
             const int e=wWrite(out,&h,sizeof(Header));
@@ -513,7 +603,7 @@ static bool playOn(int type) {
             if(wanted && GetTickCount()-asked>1000) { ask(resources); asked=GetTickCount(); if(!ours) break; }
         } else {
             if(ours || !infoOurs || wanted) break;
-            if(waiting(1)>1) idle=GetTickCount();
+            if(waiting(1)) idle=GetTickCount();
             if(GetTickCount()-idle>1500) break;
         }
         if(sessionGone()) break;
@@ -525,6 +615,7 @@ static bool playOn(int type) {
         ++written;
     }
 done:
+    if(good && attempted && !sessionGone() && (call ? apart() : main ? ours : infoOurs) && !drainOutput(header,prepared) && !sessionGone()) good=false;
     const bool closed=closeOutput(out,header,prepared,attempted);
     notice.close();
     if(main && sessionGone()) { returnNative(Entertainment); retryNative(); }
@@ -559,13 +650,12 @@ static int notChosen(unsigned now,unsigned at) {
 static void askBack() { ihu_log(L"[lent] the radio has given the sound to source %x by itself: it is asked back",area->source&255); __atomic_store_n(&area->regain,area->regain+1,__ATOMIC_RELEASE); }
 // Music on the output for media, as the radio's own CarPlay plays it: DiPOAdapter.dll takes "Compress Audio Output" for music and "RG Output",
 // the one for directions, for short sounds only. The radio is asked for nothing but CarPlay as its source (route.h).
-// route: which of the radio's outputs the CarPlay sound goes to, only while the radio cannot be asked for CarPlay as
-// its source (route.h): RouteMedia: media audio; RouteVoice: the assistant's output. RouteNav (the original
-// navigation output, before 1.0.7) is kept for reading old settings and behaves as RouteMedia.
+// With the media output available, RouteNav uses the original-car Notice for directions.
+// RouteMedia and RouteVoice use the HMI guidance source. Without the media output,
+// the route also selects the radio's fallback short-sound or voice output.
 // mediaBad: the output for media took nothing although CarPlay was the source
 enum : unsigned { SourceMost=2000 };
 static bool mediaBad;
-static bool noticeWorks();
 static bool carPlays() { return (area->source&255)==0x5d; }
 static bool mediaReady(unsigned turn) {
     // routed is not known at the first music: the radio's source is read some milliseconds after the phone starts.
@@ -664,7 +754,7 @@ next:
         // The phone sends all the time. Without this the radio would stay quiet when the receiver has gone.
         if(now-came>silent) { ihu_log(L"[lent] nothing comes from the phone"); wanted=false; break; }
         if(!(*flags&Done)) { Sleep(3); i=(i+Buffers-1)%Buffers; continue; }
-        if(media) navSplit.retry(now,heldNow(),__atomic_load_n(&route,__ATOMIC_ACQUIRE));
+        if(media) navSplit.retry(now,promptWanted(true),__atomic_load_n(&route,__ATOMIC_ACQUIRE));
         fill(mixed,rate,Both,part);
         for(unsigned n=0;n<part;n++) if(c==2) { samples[i][2*n]=mixed[2*n]; samples[i][2*n+1]=mixed[2*n+1]; } else samples[i][n]=(short)((mixed[2*n]+mixed[2*n+1])/2);
         if(sessionGone()) break;
@@ -674,7 +764,7 @@ next:
         ++written;
     }
     // What is still in the buffers is the end of a word.
-    if(good && !sessionGone() && !(media && !carPlays())) for(unsigned i=0;i<prepared;i++) { const unsigned t=GetTickCount(); while(!(*(volatile DWORD*)&header[i].flags&Done) && !sessionGone() && GetTickCount()-t<200) Sleep(3); }
+    if(good && attempted && !sessionGone() && !(media && !carPlays()) && !drainOutput(header,prepared) && !sessionGone()) good=false;
     const bool closed=closeOutput(out,header,prepared,attempted);
     if(media) { navSplit.stop(); notice.close(); }
     if(!closed || blocked()) { if(lent_) lent::stop(); return false; }
@@ -687,13 +777,10 @@ next:
     ihu_log(L"[lent] over after %u parts, the car's sound is %s",written,ours ? L"ours" : L"another's");
     return good;
 }
-// Keeps only the last tenth of a second of the directions, as directions() does while nobody speaks.
-static void keepDirections() { trimDirections(false); }
-// True: it is seen to. While nobody speaks nothing is asked for, and only the last tenth of a second is kept.
+// True: the directions stream is taken care of. Idle trimming preserves any words.
 static bool directions() {
     if(navSplit.split()) return true;   // the directions worker owns the stream then
     if(!notice.allowed() || !lent::ready()) return false;
-    if(!heldNow() && !notice.active) { keepLead(); return true; }
     for(;;) {
         if(!notice.play(~0u)) return false;
         if(!notice.active) break;
@@ -946,11 +1033,10 @@ static bool playNavOverMedia(unsigned turn) {
     if(blocked() || sessionGone()) return false;
     if(!navSplit.running()) return true;
     alignas(64) static short samples[Buffers][Frames]; static Header header[Buffers]; static int mix[Frames*2];
-    keepDirections();
     const unsigned d=named(L"RG Output");
     if(d==~0u) return false;
     const Format f={1,1,16000,32000,2,16,0};
-    HANDLE out=0; int e=1,written=0,idle=GetTickCount(); bool good=true;
+    HANDLE out=0; int e=1,written=0; const unsigned began=GetTickCount(); bool good=true;
     e=wOpen(&out,d,&f,0,0,0);
     ihu_log(L"[nav] directions on output %u at 16000 Hz, 1 channel: %d (0 is good)",d,e);
     if(e) return false;
@@ -958,12 +1044,16 @@ static bool playNavOverMedia(unsigned turn) {
     struct Hold { ~Hold() { navsource::give(); } } hold;
     // The source is ours only when the HMI manager says so (source 21, state 0). Without that word RG Output stays
     // silent; then the prompt goes back into our mix.
-    const unsigned asked=GetTickCount(); int r=0;
-    while(navSplit.running() && !sessionGone() && !(r=navsource::answer()) && (int)(GetTickCount()-asked)<(int)navsource::Most && __atomic_load_n(&turnSeen,__ATOMIC_ACQUIRE)==turn) Sleep(10);
+    const unsigned asked=GetTickCount(); int r=0; bool pressure=false;
+    while(navSplit.running() && !sessionGone() && !(r=navsource::answer()) && (int)(GetTickCount()-asked)<(int)navsource::Most && __atomic_load_n(&turnSeen,__ATOMIC_ACQUIRE)==turn) {
+        scanVoice();
+        if(directionsUnderPressure()) { pressure=true; break; }
+        Sleep(10);
+    }
     if(!navSplit.running() || sessionGone() || __atomic_load_n(&turnSeen,__ATOMIC_ACQUIRE)!=turn || area->sound[0].kind!=1 || !area->sound[0].on) return closeOutput(out,header,0,false);
     if(r!=1) {
-        ihu_log(L"[nav] the car's source for directions: %s; this prompt stays in our sound",r==2 ? L"refused" : L"no answer in 800 ms");
-        navsource::refused();
+        ihu_log(L"[nav] the car's source for directions: %s; this prompt stays in our sound",pressure ? L"directions buffer filling" : r==2 ? L"refused" : L"no answer in 800 ms");
+        if(!pressure) navsource::refused();
         closeOutput(out,header,0,false);
         return false;
     }
@@ -978,8 +1068,12 @@ static bool playNavOverMedia(unsigned turn) {
         while(!(*flags&Done) && good && navSplit.running() && !sessionGone()) { if(GetTickCount()-t>1000) { ihu_log(L"[nav] the output has stopped taking anything"); good=false; } else Sleep(3); }
         if(!good) break;
         if(!navSplit.running() || sessionGone() || __atomic_load_n(&turnSeen,__ATOMIC_ACQUIRE)!=turn || area->sound[0].kind!=1 || !area->sound[0].on) break;
-        if(voiceNow()) idle=GetTickCount();
-        if((int)(GetTickCount()-idle)>300) break;
+        scanVoice();
+        if(GetTickCount()-began>=PromptTail && !promptWanted(true) && !promptPending()) {
+            if(!drainOutput(header,prepared)) { if(!sessionGone()) good=false; break; }
+            scanVoice();
+            if(!promptWanted(true) && !promptPending()) break;
+        }
         memset(mix,0,sizeof mix);
         add(1,mix,16000,256,256,Frames);
         for(unsigned n=0;n<Frames;n++) { const int v=(mix[2*n]+mix[2*n+1])/2; samples[i][n]=(short)(v>32767 ? 32767 : v<-32768 ? -32768 : v); }
@@ -989,7 +1083,7 @@ static bool playNavOverMedia(unsigned turn) {
         if((e=wWrite(out,&header[i],sizeof(Header)))) { ihu_log(L"[nav] writing: %d",e); good=false; break; }
         ++written;
     }
-    if(good && !sessionGone()) for(unsigned i=0;i<prepared;i++) { const unsigned t=GetTickCount(); while(!(*(volatile DWORD*)&header[i].flags&Done) && !sessionGone() && GetTickCount()-t<200) Sleep(3); }
+    if(good && attempted && !sessionGone() && !drainOutput(header,prepared) && !sessionGone()) good=false;
     const bool closed=closeOutput(out,header,prepared,attempted);
     if(!closed) return false;
     ihu_log(L"[nav] over after %u parts",written);
@@ -1004,25 +1098,30 @@ static DWORD navWorker(void*) {
         if(stopping()) continue;
         if(!navSplit.claim()) continue;
         const int r=__atomic_load_n(&route,__ATOMIC_ACQUIRE);
-        bool split=!blocked();
+        bool split=!blocked(),transient=false;
         if(split && navSplit.running()) {
-            if(!voiceNow()) {
-                if(r==RouteNav) keepLead(); else keepDirections();
-            } else if(r==RouteNav) {
-                split=notice.allowed() && lent::ready();
-                while(split && navSplit.running() && voiceNow()) {
-                    split=notice.play(~0u);
-                    if(split) Sleep(20);
+            scanVoice();
+            const bool queued=keepLead();
+            if((queued || promptWanted(true)) && r==RouteNav) {
+                notice.retrySoon=false;
+                split=notice.allowed();
+                // The Notice owns its buffers until it finishes its own
+                // hangover and drain. The incoming-voice timer controls ducking,
+                // not the lifetime of the car's navigation output.
+                while(split && navSplit.running()) {
+                    split=notice.play(~0u,true);
+                    if(!split || !notice.active) break;
+                    Sleep(5);
                 }
-                if(!notice.close()) split=false;
-            } else {
+                transient=!split && notice.retrySoon;
+                if(!notice.close(split)) split=false;
+            } else if(queued || promptWanted(true)) {
                 split=playNavOverMedia(navSplit.turn);
                 if(__atomic_load_n(&area->guidanceBorrowed,__ATOMIC_ACQUIRE)) split=false;
-                while(split && navSplit.running() && voiceNow()) { keepDirections(); Sleep(20); }
             }
         }
         if(!split) ihu_log(L"[nav] the radio's output for directions is not there; they stay in our sound");
-        navSplit.complete(split,r);
+        navSplit.complete(split,r,transient);
     }
 }
 static volatile int again;                                // the driver has pressed a button for the phone: ask anew
@@ -1098,10 +1197,10 @@ static DWORD run(void*) {
         if(apart()) {
             const int t=another();
             if(!t || !playOn(t)) apartFailed=true;
-        } else if(ours && (wanted || waiting(1)>1)) {
+        } else if(ours && (wanted || waiting(1))) {
             failed=playOn(4) ? 0 : failed+1;
             if(!ours && !sessionGone()) { clearNative(Entertainment); stopped(resources); if(wanted) { wanted=false; __atomic_store_n(&area->taken,area->taken+1,__ATOMIC_RELEASE); ihu_log(L"[sound] another source has the car's sound"); } }
-        } else if(!ours && waiting(1)>1 && (wanted || !directions()) && !blocked() && askInfo) {
+        } else if(!ours && waiting(1) && (wanted || !directions()) && !blocked() && askInfo) {
             if(sessionGone()) continue;
             noteNative(Infotainment);
             const int r=askInfo(resources)&255; const bool got=wait(infoOurs,300);

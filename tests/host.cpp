@@ -379,6 +379,11 @@ int main(int n,char **a) {
     session::finish();
     if(session::contact[0].down || session::contact[1].down) { puts("a finger stays down"); return 3; }
     std::ofstream(dir+"/sound",std::ios::binary).write((const char*)shared::area->sound[0].data,7680);
+    if(watchMap) {
+        const auto &directions=shared::area->sound[1];
+        printf("directions retained: turn %u first %u samples %u\n",directions.turn,directions.first,directions.in);
+        std::ofstream(dir+"/directions",std::ios::binary).write((const char*)directions.data,960*sizeof(short));
+    }
     // What the two decoders would be given
     { std::ofstream o(dir+"/map.h264",std::ios::binary); unsigned n; while(const u8 *p=session::flow.peek(n)) { o.write((const char*)p,n); session::flow.pop(); } }
     { std::ofstream o(dir+"/main.h264",std::ios::binary); static u8 work[projection::LiveInput::Room+projection::Queue::Capacity]; static projection::LiveInput in(work); in.attach(shared::area);

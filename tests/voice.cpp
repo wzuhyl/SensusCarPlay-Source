@@ -19,7 +19,8 @@ static void *it() { return (void*)1; } static unsigned char o_listen(void*,const
 static std::atomic<bool> stuck{false}; static unsigned char o_release(void*) { if(stuck) { stuck=false; grant=true; } return 1; } static unsigned char o_ask(void*) { ++asks; tell(4,grant); return 1; } static unsigned char o_stop(void*) { ++stops; return 1; } static unsigned char o_info(void*) { ++infoAsks; tell(1,grantInfo); return 1; } static unsigned char o_give(void*) { tell(2,0); return 1; }
 static std::atomic<int> micAsks,mic2Asks,micLoud{800}; static std::atomic<bool> wake; static unsigned char o_mic2(void*) { ++mic2Asks; if(wake) micLoud=1200; tell(7,1); return 1; } static unsigned char o_micgive2(void*) { tell(8,0); return 1; }
 static unsigned char o_mic(void*) { ++micAsks; tell(10,1); return 1; } static unsigned char o_micgive(void*) { tell(11,0); return 1; } static unsigned char o_dev(void*,int t,DWORD *d) { *d=10+t; return 1; } static unsigned char o_mute(void*,int on) { assert(!on); return 1; }
-static std::vector<short> heard; static std::atomic<int> queued; static std::mutex hm;
+static std::vector<short> heard,navPlayed,mediaPlayed; static std::atomic<int> queued; static std::mutex hm;
+static bool captureNav,captureMedia; static unsigned navDiscarded;
 static unsigned rateCode(unsigned rate) { return rate==16000?1:rate==24000?2:rate==44100?3:rate==48000?4:9; }
 static HANDLE wh(unsigned d,unsigned rate,unsigned ch) { return (HANDLE)((uintptr_t)(1000+(d<10?d:20+d)*100+rateCode(rate)*10+ch)); }
 static unsigned hRate(DWORD tag) { switch((tag/10)%10) { case 1: return 16000; case 2: return 24000; case 3: return 44100; default: return 48000; } } static unsigned hCh(DWORD tag) { return tag%10; }
@@ -42,6 +43,8 @@ static void player() {
                 const unsigned ratio=48000/rate;
                 const short *p=(const short*)h->data;
                 const size_t frames=h->length/2/ch;
+                if(captureNav && d==3) navPlayed.insert(navPlayed.end(),p,p+h->length/2);
+                if(captureMedia && d==0) mediaPlayed.insert(mediaPlayed.end(),p,p+h->length/2);
                 if(ratio>1) for(size_t i=0;i<frames;i++) for(unsigned k=0;k<ratio;k++) { heard.push_back(p[i*ch]); heard.push_back(ch==2 ? p[i*ch+1] : p[i*ch]); }
                 else heard.insert(heard.end(),p,p+h->length/2);
                 next[d]=now+(h->length*500)/(rate*ch);
@@ -63,10 +66,17 @@ static int p_write(HANDLE hnd,Header *h,unsigned) {
 static int p_reset(HANDLE hnd) {
     std::lock_guard<std::mutex> l(hm);
     const unsigned d=hDev((DWORD)(uintptr_t)hnd);
-    for(Header *h:line[d]) __atomic_fetch_or(&h->flags,Done,__ATOMIC_RELEASE);
+    auto reset=[&](Header *h) {
+        if(captureNav && d==3) {
+            const short *p=(const short*)h->data;
+            for(unsigned i=0;i<h->length/2;i++) if(p[i]) ++navDiscarded;
+        }
+        __atomic_fetch_or(&h->flags,Done,__ATOMIC_RELEASE);
+    };
+    for(Header *h:line[d]) reset(h);
     line[d].clear();
     for(auto i=held.begin();i!=held.end();) {
-        if(hDev((*i)->reserved)==d) { __atomic_fetch_or(&(*i)->flags,Done,__ATOMIC_RELEASE); i=held.erase(i); }
+        if(hDev((*i)->reserved)==d) { reset(*i); i=held.erase(i); }
         else ++i;
     }
     return 0;
@@ -77,7 +87,18 @@ static void recorder() { int at=0; for(;;) { Sleep(20); std::lock_guard<std::mut
 HANDLE LoadLibraryW(const wchar_t*) { return (HANDLE)1; }
 // The radio's way for a call and the assistant: what was asked for, in words. Its answer is a message.
 static std::atomic<bool> radio{false}; static std::atomic<int> refuses,messages,guideRefuses,guideReply{1}; static std::string lentTo,navTo; static std::atomic<bool> refuseLentReturn,refuseNavReturn; static std::atomic<unsigned> lentReturns,navReturns; static unsigned process[64]={0,0x77};
-static int i_status(int who,unsigned char on,unsigned short z,unsigned short kind) { char b[20]; snprintf(b,20,"%d:%x ",on,kind); if(who==38) { assert(!on && !z && kind==21); std::lock_guard<std::mutex> l(m); navTo+=b; ++navReturns; return refuseNavReturn ? 5 : 0; } assert(who==0x23 && !z); std::lock_guard<std::mutex> l(m); lentTo+=b; if(on && !refuses) ++messages; if(!on) ++lentReturns; return on ? refuses.load() : refuseLentReturn ? 5 : 0; }
+static std::atomic<unsigned> noticeRequestDelay,noticeReturnDelay,noticeRequestsStarted,noticeReturnsStarted;
+static int i_status(int who,unsigned char on,unsigned short z,unsigned short kind) {
+    char b[20]; snprintf(b,20,"%d:%x ",on,kind);
+    if(who==38) { assert(!on && !z && kind==21); std::lock_guard<std::mutex> l(m); navTo+=b; ++navReturns; return refuseNavReturn ? 5 : 0; }
+    assert(who==0x23 && !z);
+    if(kind==lent::Notice) {
+        if(on) { ++noticeRequestsStarted; const unsigned delay=noticeRequestDelay; if(delay) Sleep(delay); }
+        else { ++noticeReturnsStarted; const unsigned delay=noticeReturnDelay; if(delay) Sleep(delay); }
+    }
+    std::lock_guard<std::mutex> l(m); lentTo+=b; if(on && !refuses) ++messages; if(!on) ++lentReturns;
+    return on ? refuses.load() : refuseLentReturn ? 5 : 0;
+}
 // The HMI manager's answer to the request comes as an event: source 21, state 0 (ours) or not. 0 in guideReply: none.
 static int i_guide(int who,unsigned char on,unsigned short z,unsigned short kind,unsigned char mute) {
     assert(who==38 && on && !z && kind==21 && !mute);
@@ -234,7 +255,7 @@ static void handoffTest() {
         navSplit.stop();
         assert(!navSplit.split() && !navSplit.claim());
         fill(samples,48000,Both);
-        assert(s.out==1200+Frames);
+        assert(s.out==Frames); // handing off a prompt may not discard unread speech
         for(unsigned k=0;k<Frames*2;k++) assert(samples[k]==9000);
     }
     worker.join();
@@ -245,7 +266,7 @@ static void handoffTest() {
     navSplit.complete(false);
     assert(!navSplit.split());
     fill(samples,48000,Both);
-    assert(s.out==1200+Frames);
+    assert(s.out==Frames);
     const unsigned failed=navSplit.failedAt;
     assert(!navSplit.retry(failed+NavRetry-1,false,RouteMedia));
     assert(!navSplit.retry(failed+NavRetry,true,RouteMedia));
@@ -277,7 +298,7 @@ static void formatTest() {
     ++s.format;
     const unsigned before=s.out;
     fill(samples,48000,DirectionsOnly);
-    keepDirections();
+    keepLead();
     assert(s.out==before && !waiting(1));
     for(short sample:samples) assert(!sample);
     ++s.format;
@@ -290,7 +311,7 @@ static void formatTest() {
     voiceAt=0;
     scanVoice();
     assert(!voiceNow());
-    keepDirections();
+    keepLead();
     assert(s.out==s.first && s.accepted==s.turn);
     ++s.format;                          // receiver killed while changing the format
     s.stop(); Sound::View view;
@@ -302,6 +323,29 @@ static void formatTest() {
     // ring is still occupied; an idle consumer must acknowledge its boundary.
     s.in=s.out+Sound::Size; s.start(44100,2,3,0);
     look(); assert(s.out==s.first && s.accepted==s.turn);
+    // A finished prompt retains its last frame, and a compatible subsequent
+    // stream does not throw away the remaining unread audio.
+    s.start(48000,2,3,0); const unsigned first=s.first;
+    for(unsigned i=0;i<3;i++) { s.data[s.in++%Sound::Size]=(short)(120+i); s.data[s.in++%Sound::Size]=(short)(220+i); }
+    s.stop(); assert(s.resume(48000,2,3,0) && s.first==first);
+    s.stop(); fill(samples,48000,DirectionsOnly);
+    for(unsigned i=0;i<3;i++) assert(samples[2*i]==120+i && samples[2*i+1]==220+i);
+    for(unsigned i=6;i<Frames*2;i++) assert(samples[i]==0);
+    assert(s.out==s.in);
+    // A phone can leave the stream open after its last frame. Waiting for
+    // another packet indefinitely must not keep the radio's Notice active.
+    assert(s.resume(48000,2,3,0));
+    s.data[s.in++%Sound::Size]=4000; s.data[s.in++%Sound::Size]=-4000;
+    fill(samples,48000,DirectionsOnly);
+    assert(s.out==s.in-2 && !samples[0] && !samples[1]);
+    Sleep(110);
+    fill(samples,48000,DirectionsOnly);
+    assert(s.on && s.out==s.in && samples[0]==4000 && samples[1]==-4000);
+    // Trim leading silence only, including an ended stream with speech at the end.
+    s.start(48000,1,3,0); const unsigned lead=s.first;
+    for(unsigned i=0;i<10000;i++) s.data[s.in++%Sound::Size]=0;
+    for(unsigned i=0;i<3000;i++) s.data[s.in++%Sound::Size]=800;
+    s.stop(); assert(keepLead() && s.out==lead+5200);
     delete area; area=nullptr;
     puts("audio stream format and boundary: OK");
 }
@@ -485,7 +529,7 @@ static void audioStopTest() {
     returnNative(Entertainment); retryNative(); assert(shared::audioQuiescent());
     puts("fallback output stops on disconnect and explicit stop, native loan and admission gate: OK");
 }
-static void lentTest(); static void mediaTest(); static void noticeTest(); static void navTest();
+static void lentTest(); static void mediaTest(); static void noticeTest(); static void navTest(); static void navTailTest();
 int main(int n,char **v_) {
     setvbuf(stdout,0,_IONBF,0);
     if(n>1 && !strcmp(v_[1],"cleanup")) { cleanupTest(); return 0; }
@@ -499,6 +543,7 @@ int main(int n,char **v_) {
     if(n>1 && !strcmp(v_[1],"media")) mediaTest();
     if(n>1 && !strcmp(v_[1],"notice")) noticeTest();
     if(n>1 && !strcmp(v_[1],"nav")) navTest();
+    if(n>1 && !strcmp(v_[1],"nav-tail")) navTailTest();
     if(n>1) lentTest();
     // Music at the phone's rate comes out at the car's, unbroken.
     open(0,1,44100,2); feed(0,900,400,10000); size_t a=mark(); feed(0,500,400,10000); auto v=since(a); int jump=0; for(size_t i=2;i<v.size();i++) jump=std::max(jump,abs(v[i]-v[i-2])); wprintf(L"music %.0f, jump %d, gaps %u cuts %u\n",power(v,400,0),jump,area->gaps,area->cuts); assert(ours && opens[4]==2-1 && power(v,400,0)>7000 && jump<1100);
@@ -738,6 +783,94 @@ static void navTest() {
     assert(said.find(L"is ours after")!=said.npos && said.find(L"this prompt stays in our sound")==said.npos);
     navsource::testReset(); guideReply=1;
     fwprintf(stdout,L"OK\n"); fflush(stdout); _Exit(0);
+}
+// Short, consecutive phrases on the original-car navigation output while CarPlay music
+// continues. Verify every PCM sample, including the quiet final frames, at the fake driver.
+static void navTailTest() {
+    radio=true; lent::looked=false; voice::route=voice::RouteNav; grant=true;
+    area->routed=1; area->source=0x1015d;
+    auto until=[](const std::function<bool()> &ready) {
+        const unsigned began=GetTickCount();
+        while(!ready() && GetTickCount()-began<4000) Sleep(5);
+        assert(ready());
+    };
+    auto history=[] { std::lock_guard<std::mutex> l(m); return lentTo; };
+    open(0,1,48000,2);
+    std::atomic<bool> running{true};
+    std::atomic<int> musicLevel{10000};
+    std::thread music([&] { while(running) feed(0,100,400,musicLevel); });
+    until([] { return navSplit.split() && outputWrites[0]>10; });
+    const int mediaOpens=named_[0]; const unsigned mediaTurn=area->sound[0].turn,mediaWrites=outputWrites[0];
+    { std::lock_guard<std::mutex> l(hm); captureNav=true; }
+    open(1,3,48000,2);
+    feed(1,300,1000,200);
+    area->sound[1].stop();
+    assert(history().empty() && noticeRequestsStarted==0); // quiet PCM still does not acquire Notice
+    noticeRequestDelay=440; noticeReturnDelay=140;
+    Sound &s=area->sound[1];
+    std::vector<short> expected;
+    auto phrase=[&](unsigned frames,short sample,unsigned tailFrames,short tail) {
+        unsigned in=__atomic_load_n(&s.in,__ATOMIC_RELAXED);
+        const unsigned used=in-__atomic_load_n(&s.out,__ATOMIC_ACQUIRE);
+        assert(used+(frames+tailFrames)*2<=Sound::Size);
+        for(unsigned i=0;i<(frames+tailFrames)*2;i++) {
+            const short v=i<frames*2 ? sample : tail;
+            s.data[in++%Sound::Size]=v; expected.push_back(v);
+        }
+        __atomic_store_n(&s.in,in,__ATOMIC_RELEASE);
+        s.stop();
+    };
+    open(1,3,48000,2);
+    phrase(4800,6000,2400,120);
+    until([] { return named_[3]>0; }); // the grant arrives after the old 400 ms timeout
+    noticeRequestDelay=0;
+    Sleep(650); // a silent interval longer than the old timeout, within the new hangover
+    assert(history()=="1:13 " && noticeReturnsStarted==0);
+    assert(s.resume(48000,2,3,0));
+    phrase(3600,-7000,1200,300);
+    until([] { return noticeReturnsStarted==1; });
+    // Another phrase begins while the first asynchronous audio loan is being returned.
+    assert(s.resume(48000,2,3,0));
+    phrase(2400,8000,1,-200);
+    until([&] { return history()=="1:13 0:13 1:13 0:13 "; });
+    until([] { return lent::available(); });
+    std::vector<short> actual;
+    unsigned discarded;
+    {
+        std::lock_guard<std::mutex> l(hm);
+        for(short v:navPlayed) if(v) actual.push_back(v);
+        discarded=navDiscarded;
+        captureNav=false;
+    }
+    fwprintf(stderr,L"nav tail: %zu/%zu samples played, %u nonzero samples reset, %u media writes\n",actual.size(),expected.size(),discarded,outputWrites[0].load()-mediaWrites);
+    assert(actual==expected && !discarded);
+    assert(__atomic_load_n(&s.out,__ATOMIC_ACQUIRE)==__atomic_load_n(&s.in,__ATOMIC_ACQUIRE));
+    assert(named_[0]==mediaOpens && area->sound[0].turn==mediaTurn && outputWrites[0]>mediaWrites+50);
+    // A slow native grant must also leave room for follow-up packets. Use
+    // silent media PCM to verify the exact directions samples after fallback.
+    musicLevel=0; Sleep(500); expected.clear(); actual.clear();
+    { std::lock_guard<std::mutex> l(hm); captureMedia=true; }
+    noticeRequestDelay=750;
+    assert(s.resume(48000,2,3,0));
+    phrase(3200,11000,0,0);
+    until([] { return noticeRequestsStarted==3; });
+    assert(s.resume(48000,2,3,0));
+    phrase(23000,5000,1,-300);
+    until([] { return navSplit.get()==NavSplit::Fallback; });
+    until([&] {
+        std::lock_guard<std::mutex> l(hm);
+        return (size_t)std::count_if(mediaPlayed.begin(),mediaPlayed.end(),[](short v) { return v!=0; })>=expected.size();
+    });
+    until([] { return lent::available(); });
+    running=false; music.join();
+    {
+        std::lock_guard<std::mutex> l(hm);
+        for(short v:mediaPlayed) if(v) actual.push_back(v);
+    }
+    fwprintf(stderr,L"nav pressure fallback: %zu/%zu samples played\n",actual.size(),expected.size());
+    assert(actual==expected && __atomic_load_n(&s.out,__ATOMIC_ACQUIRE)==__atomic_load_n(&s.in,__ATOMIC_ACQUIRE));
+    assert(named_[0]==mediaOpens && area->sound[0].turn==mediaTurn);
+    puts("Navigation prompt tail and consecutive loans: OK"); _Exit(0);
 }
 // The fourth part, a run of its own (voice notice): directions while the car plays something else.
 static void noticeTest() {

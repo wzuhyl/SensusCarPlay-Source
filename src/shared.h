@@ -54,6 +54,15 @@ struct Sound {
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         return still(v);
     }
+    // Consecutive direction streams in the same authenticated session may have
+    // identical PCM layouts. Keep their unread samples and interpolation phase
+    // intact instead of publishing a new boundary that discards the last word.
+    bool resume(unsigned frequency,unsigned count,unsigned type,unsigned phoneCall) {
+        View v;
+        if(!view(v) || !v.turn || v.rate!=frequency || v.channels!=count || v.kind!=type || v.call!=phoneCall) return false;
+        __atomic_store_n(&on,1u,__ATOMIC_RELEASE);
+        return true;
+    }
     unsigned startAt(const View &v,unsigned from) const {
         return __atomic_load_n(&accepted,__ATOMIC_ACQUIRE)!=v.turn && v.first-from<=Size ? v.first : from;
     }

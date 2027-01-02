@@ -981,13 +981,22 @@ static void onEvents() {
 }
 static void wide(wchar_t *to,const char *s,unsigned n) { unsigned i=0; for(;i<n && i<39;i++) to[i]=s[i]>32 && s[i]<127 ? (wchar_t)s[i] : L'?'; to[i]=0; }
 struct Sounds {
-    unsigned type,rate,first,at,seq,micSeq,micStamp,micTicket,count,lost,peak,last,unsent; bool going; u8 key[32],micKey[32]; unsigned long long micCount; Address mic; Big id;
+    unsigned type,rate,first,at,seq,micSeq,micStamp,micTicket,count,lost,peak,last,unsent,overrun,late,endingAt; bool going,continuity; u8 key[32],micKey[32]; unsigned long long micCount; Address mic; Big id;
     shared::Sound *to;
-    void end() {
-        if(type) ihu_log(L"[sound] stream %u: %u packets, %u lost, the loudest %u, the last one %u ms ago, %u from the microphone, %u not sent",type,count,lost,peak,count ? GetTickCount()-last : 0,(unsigned)micCount,unsent);
+    void end(bool keepAudio=false) {
+        if(type) ihu_log(L"[sound] stream %u: %u packets, %u lost, %u late, %u dropped (buffer full), the loudest %u, the last one %u ms ago, %u from the microphone, %u not sent",type,count,lost,late,overrun,peak,count ? GetTickCount()-last : 0,(unsigned)micCount,unsent);
         if(this==list && shared::area) shared::area->mic.configure();
-        if(type && to) to->stop();
-        micTicket=type=0;
+        if(type && to && !keepAudio) to->stop();
+        endingAt=micTicket=type=0;
+    }
+    // RTP and the control line are independent. Keep accepting the last
+    // direction packets briefly after an individual stream teardown.
+    enum : unsigned { TailReceive=120 };
+    void endPrompt() {
+        if(type==101 && !endingAt) endingAt=GetTickCount()|1;
+    }
+    void finishPrompt() {
+        if(endingAt && (int)(GetTickCount()-endingAt)>=(int)TailReceive) end();
     }
     static Sounds list[2];
     // RTP: 12 bytes of head, the samples, 16 bytes of proof, 8 of counter
@@ -1000,12 +1009,15 @@ struct Sounds {
         const unsigned now=(unsigned)b[2]<<8|b[3],stamp=(unsigned)b[4]<<24|b[5]<<16|b[6]<<8|b[7],size=k/2;
         if(!going) { going=true; first=stamp; at=GetTickCount(); seq=now; ihu_log(L"[sound] the first packet: %u samples",size); }
         const unsigned gap=(now-seq)&0xffff;
-        if(gap>=0x8000) return true;                           // late, but from this session
+        if(gap>=0x8000) { ++late; return true; }                // late, but from this session
         seq=now+1;
         ++status->sounded; ++count; lost+=gap; last=GetTickCount();
         unsigned in=to->in;
         const unsigned used=in-__atomic_load_n(&to->out,__ATOMIC_ACQUIRE),lost=gap<16 ? gap*size : 0;
-        if(used>shared::Sound::Size || size+lost>shared::Sound::Size-used) return true;
+        if(used>shared::Sound::Size || size+lost>shared::Sound::Size-used) {
+            if(!overrun++) ihu_log(L"[sound] stream %u buffer full, %u samples pending",type,used);
+            return true;
+        }
         for(unsigned i=0;i<lost;i++) to->data[in++%shared::Sound::Size]=0;
         for(unsigned i=0;i<size;i++) { const short v=(short)(b[12+2*i]<<8|b[13+2*i]); const unsigned a=v<0 ? -v : v; if(a>peak) peak=a; to->data[in++%shared::Sound::Size]=v; }
         __atomic_store_n(&to->in,in,__ATOMIC_RELEASE);
@@ -1058,6 +1070,25 @@ struct Line {
 };
 static Line lines[3];
 static Line *owner;
+static void datagrams(unsigned i) {
+    static u8 junk[2048];
+    for(unsigned k=0;k<16;k++) {
+        // A control-line handler may already have drained this blocking UDP
+        // socket since the outer select(). Recheck before each read.
+        unsigned char ready=0;
+        if(sock::wait(&door[i],1,&ready,0)<=0 || !ready) break;
+        Address a;
+        const int got=sock::receiveFrom(door[i],junk,sizeof junk,a);
+        if(got>0 && i>=Sound && i<Sound+4 && owner && sock::same(a,owner->from)) {
+            ++status->audio;
+            if(!((i-Sound)&1) && sounds[(i-Sound)/2].packet(junk,(unsigned)got)) heard=GetTickCount();
+        }
+    }
+}
+static void drainSound(unsigned k) {
+    const unsigned i=Sound+2*k;
+    if(door[i]!=None) datagrams(i);
+}
 static void endSession() {
     if(owner) ihu_log(L"[session] ends: main %u pictures, map %u",status->main,status->map);
     owner=0;
@@ -1067,7 +1098,7 @@ static void endSession() {
     resize.reset();
     shared::setDevice(L""); shared::setMusic(L"");          // the phone that is gone is no longer named
     endEvents();
-    for(Sounds &s:sounds) s.end();
+    for(Sounds &s:sounds) { s.end(); s.continuity=false; }
     if(shared::area) __atomic_store_n(&shared::area->duck,0u,__ATOMIC_RELEASE);
     status->soundKind=0;
     clock_.phone=Address{}; clock_.asked=clock_.offset=0; clock_.set=false;
@@ -1129,7 +1160,6 @@ bool Line::session(const Request &r) {
             } else if(type==100 || type==101) {
                 const unsigned f=p.small(p.get(s,"audioFormat")),k=type-100;
                 Sounds &o=sounds[k];
-                o.end();
                 static const unsigned rates[]={8000,16000,24000,32000,44100};
                 unsigned bit=0;
                 for(unsigned i=0;i<10;i++) if(f>>(i+2)&1) bit=i+1;
@@ -1138,13 +1168,18 @@ bool Line::session(const Request &r) {
                 p.text(p.get(s,"audioType"),kind,sizeof kind);
                 wide(wk,kind,plist::length(kind));
                 const bool music=!memcmp(kind,"media",6),speech=!memcmp(kind,"tele",4) || !memcmp(kind,"spee",4);
-                o.type=type; o.rate=bit ? rates[(bit-1)/2] : 44100; o.to=&to; o.going=false; o.id=0; o.count=o.lost=o.peak=o.unsent=0; o.micCount=0;
+                const unsigned rate=bit ? rates[(bit-1)/2] : 44100,channels=bit && bit&1 ? 1u : 2u,category=music ? 1u : speech ? 2u : 3u,call=!memcmp(kind,"tele",4);
+                if(o.type) drainSound(k);
+                const bool reuse=k && o.continuity && to.resume(rate,channels,category,call);
+                o.end(reuse);
+                o.type=type; o.rate=rate; o.to=&to; o.going=false; o.id=0; o.count=o.lost=o.peak=o.unsent=o.overrun=o.late=0; o.micCount=0; o.continuity=k!=0;
                 p.number(connection,o.id);
                 char salt[64]="DataStream-Salt"; unsigned at=15;
                 for(const char *c=id;*c && at<63;) salt[at++]=*c++;
                 salt[at]=0;
                 pairing::derive(o.key,verify.shared,32,salt,"DataStream-Output-Encryption-Key");
-                to.start(o.rate,bit && bit&1 ? 1 : 2,music ? 1 : speech ? 2 : 3,!memcmp(kind,"tele",4));
+                if(!reuse) to.start(rate,channels,category,call);
+                else ihu_log(L"[sound] continued directions with the same PCM layout");
                 if(!k) status->soundKind=to.kind;
                 if(!k && music) session::music();
                 const unsigned mic=p.small(p.get(s,"dataPort"));
@@ -1244,7 +1279,10 @@ bool Line::handle(const Request &r) {
                 screen[type-110].end(true);
                 if(type==110) resize.configuration(0);
             }
-            else if(type==100 || type==101) { sounds[type-100].end(); if(type==100) status->soundKind=0; }
+            else if(type==100 || type==101) {
+                const unsigned k=type-100; if(sounds[k].type) drainSound(k);
+                if(k) sounds[k].endPrompt(); else { sounds[k].end(); status->soundKind=0; }
+            }
         }
         if(!streams.at) { endSession(); ++status->ended; }
         return answer(line,c,r,200,0,0,0);
@@ -1438,17 +1476,9 @@ static void step(unsigned ms) {
     if(events.line!=None && status->now) expireMapReplies(GetTickCount());
     resize.step(); // read waiting replies and the first picture before acting
     if(ready[Clock]) onTime();
-    static u8 junk[2048];
-    for(unsigned i=Alive;i<Doors;i++) for(unsigned k=0;ready[i] && k<16;k++) {
-        Address a;
-        const int got=sock::receiveFrom(door[i],junk,sizeof junk,a);
-        if(got>0 && i>=Sound && i<Sound+4 && owner && sock::same(a,owner->from)) {
-            ++status->audio;
-            if(!((i-Sound)&1) && sounds[(i-Sound)/2].packet(junk,(unsigned)got)) heard=GetTickCount();
-        }
-        // What else has come in the meantime, or the radio throws it away
-        if(sock::wait(&door[i],1,&ready[i],0)<=0) break;
-    }
+    for(unsigned i=Alive;i<Doors;i++) if(ready[i]) datagrams(i);
+    if(sounds[1].endingAt) drainSound(1);
+    sounds[1].finishPrompt();
     // Drain ready clock/data packets before deciding that the current phone has gone quiet.
     checkOwner();
     for(Line &l:lines) if(l.line!=None && &l!=owner && GetTickCount()-l.heardAt>30000) { ihu_log(L"[control] an idle line is closed"); l.end(); }

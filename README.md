@@ -87,7 +87,7 @@ VoCarplay 使用 `\HDD3\Qt\0x000000EB\data\` 存放设置和配对密钥，首�
 
 ### 版本号
 
-* 当前源码构建版本为 `80` / `1.0.34-vocarplay-beta2`，`31667039` 部署型 VBF 外壳字母为 `DS`。已公开发布的首个测试版为 `79` / `1.0.34-vocarplay-beta1`。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
+* 当前源码构建版本为 `81` / `1.0.34-vocarplay-beta3`，`31667039` 部署型 VBF 外壳字母为 `DT`。已公开发布的首个测试版为 `79` / `1.0.34-vocarplay-beta1`。完整版本字母台账见 [docs/versioning.md](docs/versioning.md)。
 * 冷启动封装外壳版本字母：1.0.16 起不再提供新的冷启动封装（最后为 1.0.15 的 `ZZ`，外壳字母已用尽）；台账同样见 [docs/versioning.md](docs/versioning.md)。
 * 本 fork 固定使用 `0x000000EB`，其应用身份和数据目录独立于 CN 的 `0x000000EA` 与上游的 `0x000000E9`。
 

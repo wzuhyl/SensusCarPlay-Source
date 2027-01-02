@@ -416,6 +416,22 @@ try:
         key = ChaCha20Poly1305(hkdf(z, f'DataStream-Salt{id}', 'DataStream-Output-Encryption-Key')); h = struct.pack('>BBHI4s', 128, 96, seq, 1000+n*count, b'ssrc')
         body = struct.pack(f'>{count}h', *[value+i for i in range(count)]); c = struct.pack('<Q', n); u.sendto(h+key.encrypt(bytes(4)+c, body, h[4:])+c, (HOME, port))
     u = socket.socket(KIND, socket.SOCK_DGRAM); u.bind((HOME, 0)); u.settimeout(5)
+    if zoom:
+        # A final navigation datagram may follow the control-line TEARDOWN.
+        # A new stream with the same PCM format must also preserve the unread tail.
+        def directions(id):
+            return l.ask('SETUP', '/1', {'streams': [{'type': 101, 'audioType': 'navigation', 'audioFormat': 0x800, 'streamConnectionID': id}]})['streams'][0]['dataPort']
+        def end_directions():
+            l.ask('TEARDOWN', '/1', {'streams': [{'type': 101}]})
+        d = directions(91)
+        sound(d, 91, 0, 10, 2000, 320)
+        end_directions()
+        sound(d, 91, 1, 11, 3000, 320)
+        d = directions(92)
+        sound(d, 92, 0, 20, 4000, 320)
+        end_directions()
+        time.sleep(.20)
+        assert l.ask('POST', '/feedback') == {'streams': [{'type': 100, 'sampleRate': 44100}]}
     for n in (0, 1, 3, 4, 4): sound(m[1]['dataPort'], 9, n, (65534+n) & 65535, -300+1000*n, 704)
     time.sleep(.4); f = l.ask('POST', '/feedback')['streams'][0]
     assert f['streamConnectionID'] == 9 and f['sampleRate'] == 44100 and 1000 <= f['sampleTime'] < 60000 and f['timestamp'] % 2**64 > now, f
@@ -511,9 +527,15 @@ if tile:
 if zoom:
     assert re.search(r'\[theme\] part 1 CSeq \d+ status 400', out)
     assert re.search(r'\[map\] zoom CSeq \d+ status 400, acknowledged level 7', out)
+    assert '[sound] stream 101: 2 packets, 0 lost, 0 late, 0 dropped' in out
+    assert '[sound] stream 101: 1 packets, 0 lost, 0 late, 0 dropped' in out
+    assert '[sound] continued directions with the same PCM layout' in out
+    assert 'directions retained: turn 1 first 0 samples 960' in out
+    directions_pcm = struct.unpack('<960h', open(work+'/data/directions', 'rb').read())
+    assert directions_pcm == tuple(v+i for v in (2000, 3000, 4000) for i in range(320))
 st = out.rsplit('status ', 1)[1]
 sessions = 3 if recovery else 1
-assert f'main {n1} {canvas}x856 map {n2} {map_size} broken {n2} audio 6 ended {sessions}' in st and f'paired 1 verified 1 chip 1 session {sessions} offers 1 live 1 events 1' in st, st
+assert f'main {n1} {canvas}x856 map {n2} {map_size} broken {n2} audio {9 if zoom else 6} ended {sessions}' in st and f'paired 1 verified 1 chip 1 session {sessions} offers 1 live 1 events 1' in st, st
 if recovery: assert '[session] the events line closed' in out and out.count('[events] open') == 3
 p = struct.unpack('<3520h', open(work+'/data/sound', 'rb').read()[:7040]); music = lambda n: tuple(-300+1000*n+i for i in range(704))
 assert p[:1408] == music(0)+music(1) and p[1408:2112] == (0,)*704 and p[2112:3520] == music(3)+music(4) and all(x in out for x in ('borrowed from the phone: 1', 'gets its sound back: 1', 'taken from the phone: 1', 'way 2: 1', 'of the sound: 2, for good 1'))

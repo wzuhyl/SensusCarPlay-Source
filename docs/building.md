@@ -9,11 +9,11 @@
 
 ## 打包 U 盘 VBF
 
-打包 U 盘 VBF 使用 SPAppstore 的 `tools/deploy-vbf.py`。以下示例使用 VoCarplay beta2 软件版本字母 `DS`。
+打包 U 盘 VBF 使用 SPAppstore 的 `tools/deploy-vbf.py`。以下示例使用 VoCarplay beta3 软件版本字母 `DT`。
 
 ```sh
-python deploy-vbf.py pack out/package out/vbf --part 31667039 --sw-version DS --app-version 1.0.34-vocarplay-beta2
-python tools/verify_vbf.py path/to/VoCarplay.vbf --app-version 80 --sw-version DS --package-dir out/package --deploy-vbf path/to/deploy-vbf.py
+python deploy-vbf.py pack out/package out/vbf --part 31667039 --sw-version DT --app-version 1.0.34-vocarplay-beta3
+python tools/verify_vbf.py path/to/VoCarplay.vbf --app-version 81 --sw-version DT --package-dir out/package --deploy-vbf path/to/deploy-vbf.py
 ```
 
 打包无 Homebrew 冷启动封装 VBF（模板可用任意 31494215 外壳，如 `AppStore_v18.vbf` 或之前构建的封装；1.0.16 起外壳字母 `ZZ` 已用尽，下面以 1.0.15 为例）：
