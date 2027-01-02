@@ -175,7 +175,7 @@ try:
             assert area['safeArea']['drawUIOutsideSafeArea'] is False      # true takes the round corners away
             for rect, y in ((area, 0), (area['safeArea'], top)):
                 assert (rect['originXPixels'], rect['originYPixels'], rect['widthPixels'], rect['heightPixels']) == (0, y, canvas, height-y)
-    a = d[111]['viewAreas'][0]['safeArea']; assert (a['originXPixels'], a['originYPixels'], a['widthPixels'], a['heightPixels']) == ((210, 45, 380, 466) if zoom else (252, 54, 456, 560)), a
+    a = d[111]['viewAreas'][0]['safeArea']; assert (a['originXPixels'], a['originYPixels'], a['widthPixels'], a['heightPixels']) == ((215, 45, 370, 470) if zoom else (258, 54, 444, 564)), a
     assert (d[110]['widthPixels'], d[110]['heightPixels']) == (canvas, 856)
     assert (d[111]['widthPixels'], d[111]['heightPixels']) == tuple(map(int, map_size.split('x'))) and d[111]['initialURL'] == map_url
     assert d[111]['properties'] == ['Instrument Cluster'] and d[111]['features'] == 0 and d[111]['maxFPS'] == 30
@@ -500,6 +500,8 @@ finally:
     time.sleep(.2); open(work+'/data/stop', 'w').close(); out = prog.communicate(timeout=20)[0]; print(out)
 assert prog.returncode == 0
 assert '[map] checking the instrument stream for a fresh picture' not in out, out
+for key in (3, 4, 5):
+    assert out.count(f'[events] duplicate media key {key} from Qt') == 1
 for x in ('by -14 dB (1: not said) within 250 ms', 'by -144 dB (1: not said) within 0 ms', 'by 1 dB (1: not said) within 0 ms'): assert x in out, x
 if tile:
     assert out.count("dock asks for full") == out.count("dock asks for Home") == 1

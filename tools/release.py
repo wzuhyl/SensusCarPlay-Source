@@ -19,8 +19,9 @@ root = Path(__file__).resolve().parent.parent
 APP = read_app_conf()['PackageID']
 NOTES = 'README.homebrew.md'
 # What the copy of the source consists of
-FOLDERS = ['src', 'qml', 'tests', 'third_party', 'host', 'tools', 'ihu']
-FILES = ['build.py', 'icon.py', 'tile.png', 'preview.py', 'app.conf', 'LICENSE', 'LICENSE-host.txt', 'LICENSE-sdk.txt', 'NOTICE.txt']
+FOLDERS = ['src', 'qml', 'tests', 'third_party', 'host', 'tools', 'ihu', 'docs']
+FILES = ['build.py', 'icon.py', 'tile.png', 'preview.py', 'app.conf', 'README.md', 'README.homebrew.md',
+         'LICENSE', 'LICENSE-host.txt', 'LICENSE-sdk.txt', 'NOTICE.txt']
 
 
 def text(name):
@@ -50,9 +51,10 @@ def check():
     polish = [n for n, line in enumerate(text(NOTES).splitlines(), 1) if re.search('[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]', line)]
     if polish:
         sys.exit(f'{NOTES}: not in English, line {polish[0]}')
-    for file, said in (('src/receiver.cpp', name), ('src/bluetooth.cpp', name), ('qml/main.qml', name.replace('-', ' '))):
-        if said not in text(file):
-            sys.exit(f'{file} does not say {said}')
+    exact = re.compile(rf'(?<![A-Za-z0-9.-]){re.escape(name)}(?![A-Za-z0-9.-])')
+    for file in ('src/receiver.cpp', 'src/bluetooth.cpp', 'src/aoaprobe.h', 'qml/main.qml'):
+        if len(exact.findall(text(file))) != 1:
+            sys.exit(f'{file} does not say {name} exactly once')
     print(f'{name}: good')
 
 

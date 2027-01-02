@@ -18,11 +18,11 @@ static HANDLE (*create)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*); static v
 static const volatile unsigned *list,*queue;
 static int at=-1;
 static volatile unsigned over;
-static unsigned lookAt,held=Nothing,heldAt,told,asks,screens,askedLast=Nothing;
+static unsigned lookAt,held,heldAt[3],told,asks,screens,askedLast=Nothing;
 static Call last={Nothing,0,0};
 static bool siriDown,siriSent; static unsigned siriAt;            // assistant button: long press wakes Siri on the phone
 enum : int { Before=150 };                                // ahead of the ordinary threads (251)
-enum : unsigned { Tap=600 };                               // ms: an end that comes later belongs to a press whose beginning was missed
+enum : unsigned { Tap=600, PlayHold=10000 };                // a long Play/Pause hold must not toggle again at release
 enum : unsigned { SiriHold=800, SiriLong=15000 };          // ms held before the phone is told, and a press that never ends
 // The upper half of a question names the program that is asked. An answer has none, and may look like a button else.
 static Call read() { const unsigned f=queue[4]; return {f>>16 ? f&0xffff : 0xffffu,queue[5],queue[6]}; }
@@ -54,7 +54,7 @@ static void find() {
     if(!q || q[0]<0x200) return;
     queue=q; at=found;
     last=read();                         // what was asked before we came is not for us
-    siriDown=siriSent=false;
+    held=0; siriDown=siriSent=false;
     ihu_log(L"[wheel] what the radio tells its own CarPlay can be read along, number %d",found);
 }
 static void siriSend(unsigned v) {
@@ -85,10 +85,12 @@ static void button(unsigned kind,unsigned press) {
     const unsigned key=kind==0 ? 4 : kind==1 ? 5 : kind==2 ? 3 : 0;
     if(!key) return;
     // The end of the press that was told already? While it is held that is said again and again.
-    const bool same=held==kind && t-heldAt<Tap;
-    if(press==1) { if(held==kind) heldAt=t; return; }
+    const unsigned bit=1u<<kind;
+    const bool same=(held&bit) && t-heldAt[kind]<(kind==2 ? PlayHold : Tap);
+    if(press==1) { if(held&bit) heldAt[kind]=t; return; }
     const bool now=press==0 || !same;
-    held=press==2 ? Nothing : kind; heldAt=t;
+    if(press==2) held&=~bit; else held|=bit;
+    heldAt[kind]=t;
     if(now) shared::press(key);
 }
 static void step() {
@@ -138,7 +140,7 @@ static DWORD run(void*) {
         if(also) also(quiet::wanted!=0);
         // Without a phone there is nobody to tell; what is asked then is passed over.
         if(quiet::wanted) { step(); Sleep(1); }
-        else { if(queue) last=read(); if(last.function!=Key) last.kind=last.press=0; held=Nothing; siriDown=siriSent=false; Sleep(100); }
+        else { if(queue) last=read(); if(last.function!=Key) last.kind=last.press=0; held=0; siriDown=siriSent=false; Sleep(100); }
     }
     return 0;
 }

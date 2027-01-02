@@ -1244,7 +1244,7 @@ static DWORD run(void*) {
     if(area->borrowed) lent::ready();                     // it is given back there
     returnNative(Entertainment|Infotainment); retryNative();
     enum : unsigned { FailedRest=10000 };
-    unsigned failed=0,failedAt=0,streams=0,asks=0,askedAt=0,pressed=area->keys;
+    unsigned failed=0,failedAt=0,streams=0,asks=0,askedAt=0,pressed=shared::keyActivity();
     __atomic_store_n(&area->soundReady,1u,__ATOMIC_RELEASE);
     for(;;) {
         Sleep(20);
@@ -1268,7 +1268,8 @@ static DWORD run(void*) {
         if(blocked()) continue;
         check();
         if(back) { back=0; if(ours) { __atomic_store_n(&area->returned,area->returned+1,__ATOMIC_RELEASE); ihu_log(L"[sound] the car's sound is back"); } }
-        if(pressed!=area->keys) { pressed=area->keys; again=1; }     // of the app or of the receiver (wheel.h)
+        const unsigned keyActivity=shared::keyActivity();
+        if(pressed!=keyActivity) { pressed=keyActivity; again=1; } // of the app or of the receiver (wheel.h)
         if(again) { again=0; asks=0; failed=0; area->soundError=0; if(!wanted && area->sound[0].on) wanted=true; }
         if(failed>5) {
             if(area->soundError!=2) { area->soundError=2; failedAt=GetTickCount(); streams=turnSeen+area->sound[1].turn; ihu_log(L"[sound] the output does not work, it is left for a while"); }

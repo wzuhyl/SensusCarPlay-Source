@@ -144,7 +144,7 @@ PYTHON=$PWD/.venv-dev/bin/python bash tests/run.sh
    - 风险、回滚方式、需要的评审关注点
    - 若使用 AI 协助：按维护者要求注明 `AI-assisted`，但代码正确性与验证责任由提交者承担
 5. **评审与合并**：等待维护者审核（主仓库由 LuSuAllen 维护；`.github/CODEOWNERS` 中原上游为 @klusekP），逐条回应意见并推修复。注意本仓库 `.github/workflows/build.yml` 在推送到 main/tag 或手动触发时才打包，**不一定对每个 PR 自动运行检查**，所以 PR 必须附本地实际运行的验证证据（或说明未运行原因）；不要依赖 CI 代替本地验证。**合并、打 tag、发布新版本号由维护者进行**：维护者同意 PR 后，会在发布新版本时把修改并入 `main`；普通贡献者不要自己合并或发布。合并后删除自己的分支。
-6. **发布流程（仅维护者，贡献者了解即可）**：升 `app.conf` 的 `Version`（整数 +1）和 `VersionName`；同步 `src/receiver.cpp`、`src/bluetooth.cpp`、`qml/main.qml` 中的版本串（QML 中 `-` 写成空格）；`README.homebrew.md` 新增 `## <版本> • <标题>` 英文段落，`README.md` 加中文变更说明；修改 `tools/vbf-version.conf` 的 `31667039` 软件版本字母；运行 `python tools/release.py check`；`python build.py`；用 SPAppstore 的 `deploy-vbf.py` 生成 VBF 并用 `python tools/verify_vbf.py <vbf> --app-version <Version>` 校验；合并后由 GitHub Actions 构建并同步 Gitee Release（依赖 `GITEE_TOKEN` secret）。普通贡献者不要改动版本号与发布资产。
+6. **发布流程（仅维护者，贡献者了解即可）**：使用 `python tools/build_release.py --set-version <名称> --app-version <整数> --sw-version <字母> --summary <简介> --sync-only` 同步应用版本、日志及 QML 版本、`31667039` 部署字母和版本台账。`README.homebrew.md` 新增 `## <版本> • <标题>` 英文段落，`docs/changelog.md` 增加中文更新说明。使用 `python tools/build_release.py --deploy-vbf <SPAppstore/tools/deploy-vbf.py>` 构建、校验 VBF 并生成安装 ZIP 和校验值。GitHub Build 工作流复用该命令；Gitee 同步在配置仓库与密钥后由 GitHub Release 事件触发。普通贡献者不要改动版本号与发布资产。
 7. **分支/版本后缀与合并门槛（外部车友及其 AI Agent 同样适用）**：`feature/` 分支的测试包必须带 `-alpha-cn` 或 `-beta-cn` 后缀；本地验证通过后推送分支并提交 PR，由维护者审核、测试通过后才合并 `main`；`main` 是稳定分支，合并后的稳定包去掉 alpha 后缀（只用版本号，或 beta 验收期保留 `-beta-cn`）。贡献者/外部 Agent 不要自行修改 `VersionName` 为无后缀的稳定版，也不要自行打 tag、创建 Release 或改 `packages/`。
 
 ## 6. 给 AI Agent 的工作方式（强制）

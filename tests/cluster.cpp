@@ -21,12 +21,25 @@ int main() {
     assert(!set(Zoom,1)); home=L"\\a\\"; read();
     // Match the V62 instrument geometry by default; a saved smaller profile still wins.
     assert(defaults() && url()==first && width()==960 && of(480)==720 && of(110)==165 && physicalHeight()==124);
-    auto safe=safeArea(); assert(safe.x==252 && safe.y==54 && safe.w==456 && safe.h==560);
+    auto safe=safeArea(); assert(safe.x==258 && safe.y==54 && safe.w==444 && safe.h==564);
     Settings scale; memcpy(scale,now,Count); scale[Zoom]=0;
-    assert(physicalWidth(scale)==198 && physicalHeight(scale)==149 && width(scale)==960 && safeArea(scale).w==456);
+    assert(physicalWidth(scale)==210 && physicalHeight(scale)==158 && width(scale)==960 && safeArea(scale).w==444);
     scale[Zoom]=10; assert(physicalWidth(scale)==132 && physicalHeight(scale)==99 && width(scale)==960);
+    for(unsigned size=0;size<=Most[Size];size++) {
+        scale[Size]=(unsigned char)size;
+        const auto bounds=safeArea(scale);
+        assert(bounds.x*2+bounds.w==width(scale) || bounds.x*2+bounds.w+1==width(scale));
+        assert(bounds.y>=of(34,scale) && bounds.y+bounds.h<=of(414,scale));
+        scale[Zoom]=0;
+        unsigned wide=physicalWidth(scale),high=physicalHeight(scale);
+        for(unsigned zoom=1;zoom<=Most[Zoom];zoom++) {
+            scale[Zoom]=(unsigned char)zoom;
+            assert(physicalWidth(scale)<wide && physicalHeight(scale)<high);
+            wide=physicalWidth(scale); high=physicalHeight(scale);
+        }
+    }
     assert(set(Size,2) && width()==800 && of(480)==600 && of(110)==138 && physicalHeight()==104);
-    read(); safe=safeArea(); assert(safe.x==210 && safe.y==45 && safe.w==380 && safe.h==466 && width()==800);
+    read(); safe=safeArea(); assert(safe.x==215 && safe.y==45 && safe.w==370 && safe.h==470 && width()==800);
     assert(set(Size,DefaultSize) && defaults());
     restart(); assert(sent(100,20000)=="1@0 1@1200 1@2400 ");
     assert(set(Side,3) && url()==first && set(Eta,0) && set(View,1) && std::string(url())=="maps:/car/instrumentcluster/map?showETA=no&showSpeedLimit=no");

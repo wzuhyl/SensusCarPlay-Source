@@ -38,7 +38,7 @@ extern "C" int ihu_main(void) {
     DeleteFileW(file);
     ihu_log_to_file(file);
     begun=GetTickCount();
-    ihu_log(L"[bluetooth] " APP_PREFIX_W L" 1.0.34-vocarplay-beta4");
+    ihu_log(L"[bluetooth] " APP_PREFIX_W L" 1.0.34-vocarplay-beta5");
     static const wchar_t *const reports[]={L"bluetooth.txt"};
     live::begin(base,reports,1,0);
     source::repair(base);                                 // a test cut short last time may have left the car's internet switched

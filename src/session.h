@@ -626,8 +626,17 @@ static bool change(unsigned type) {
     return command("changeModes",p);
 }
 static enum { Theirs, Borrowed, Taken } sound_;           // the phone's, or ours for a while, or ours
-static unsigned takenSeen,returnedSeen,fingersDone,keysDone,borrowedAt,patience=30000;
+static unsigned takenSeen,returnedSeen,fingersDone,borrowedAt,patience=30000;
 static unsigned assistantDone;
+static media_keys::Deduper keyDeduper;
+static unsigned buttonTicket,buttonUpAt,buttonKey,buttonDrops[media_keys::Sources];
+static bool buttonDown;
+enum : unsigned { ButtonHold=40 };                        // keep HID press and release representable during rapid input
+static void resetButtons() {
+    if(auto *bus=shared::mediaBus()) bus->deactivate();
+    if(buttonTicket) keyDeduper.reset();
+    buttonTicket=0; buttonDown=false;
+}
 static void owner_() {
     const unsigned t=GetTickCount(),taken=__atomic_load_n(&shared::area->taken,__ATOMIC_ACQUIRE),returned=__atomic_load_n(&shared::area->returned,__ATOMIC_ACQUIRE);
     if(taken!=takenSeen) {
@@ -646,18 +655,50 @@ static void music() { ++played; if(sound_!=Theirs) { ihu_log(L"[events] the phon
 // A button of the car, as the second device in info() describes it: its number, then none. After another source had
 // the car's sound, the phone gets it back first, and then a play that is not a pause.
 static void buttons() {
-    const unsigned to=__atomic_load_n(&shared::area->keys,__ATOMIC_ACQUIRE);
-    if(to-keysDone>8) keysDone=to-8;
-    while(keysDone!=to) {
-        u8 k=(u8)shared::area->key[keysDone++%8]; const u8 none=0;
+    auto *mapped=shared::mediaBus(); if(!mapped) return;
+    media_keys::Bus &bus=*mapped;
+    const unsigned ticket=bus.activate();
+    if(buttonTicket!=ticket) {
+        buttonTicket=ticket; keyDeduper.reset(); buttonDown=false;
+        for(unsigned i=0;i<media_keys::Sources;i++) buttonDrops[i]=bus.queues[i].overflows();
+    }
+    for(unsigned i=0;i<media_keys::Sources;i++) {
+        const unsigned dropped=bus.queues[i].overflows();
+        if(dropped!=buttonDrops[i]) {
+            ihu_log(L"[events] %s media key queue full, %u dropped",i==media_keys::Wheel ? L"FDB" : L"Qt",dropped-buttonDrops[i]);
+            buttonDrops[i]=dropped;
+        }
+    }
+    if(buttonDown) {
+        if((int)(GetTickCount()-buttonUpAt)<0) return;
+        const u8 none=0;
+        const bool up=hid("2a2a2a2c",&none,1);
+        buttonDown=false;
+        ihu_log(L"[events] button %u released: %u",buttonKey,up);
+        // Finish the tap before a new media ownership event or the next key.
+        return;
+    }
+    media_keys::Event event; media_keys::Source source;
+    while(bus.take(event,source)) {
+        if(event.ticket!=ticket || event.key<1 || event.key>6) continue;
+        if(!keyDeduper.accept(event,source)) {
+            static unsigned duplicates;
+            if(duplicates++<60) ihu_log(L"[events] duplicate media key %u from %s",event.key,source==media_keys::Wheel ? L"FDB" : L"Qt");
+            continue;
+        }
+        u8 k=(u8)event.key;
         if(sound_!=Theirs) {
             const unsigned type=sound_==Borrowed ? Unborrow : Untake;
             sound_=Theirs;
             ihu_log(L"[events] a button: the phone gets its sound back, way %u: %u",type,change(type));
             if(k==3) k=1;
         }
-        const bool down=hid("2a2a2a2c",&k,1),up=hid("2a2a2a2c",&none,1);
-        ihu_log(L"[events] button %u for the phone: %u %u",k,down,up);
+        const bool down=hid("2a2a2a2c",&k,1);
+        ihu_log(L"[events] button %u for the phone from %s: %u",k,source==media_keys::Wheel ? L"FDB" : L"Qt",down);
+        if(down) {
+            buttonKey=k; buttonUpAt=GetTickCount()+ButtonHold; buttonDown=true;
+        }
+        return; // send release on a later step without blocking other CarPlay traffic
     }
 }
 // The assistant button of the car (wheel.h): a long press wakes Siri on the phone as the CarPlay requestSiri command says.
@@ -1091,6 +1132,7 @@ static void drainSound(unsigned k) {
 }
 static void endSession() {
     if(owner) ihu_log(L"[session] ends: main %u pictures, map %u",status->main,status->map);
+    resetButtons();
     owner=0;
     carWanted=letGo=0;
     screen[0].end(); screen[1].end();
@@ -1104,7 +1146,7 @@ static void endSession() {
     clock_.phone=Address{}; clock_.asked=clock_.offset=0; clock_.set=false;
     mapAsked=mapTries=0; restartMapZoom();
     mapPresentation={}; mapStalled=mapSuspended=false; mapRenderFailures=0;
-    fingersDone=shared::area->fingers; keysDone=shared::area->keys; assistantDone=shared::area->assistant;
+    fingersDone=shared::area->fingers; assistantDone=shared::area->assistant;
     takenSeen=shared::area->taken; returnedSeen=shared::area->returned; sound_=Theirs;
     contact[0]={}; contact[1]={}; twoLogged=false;        // a finger that was down when the phone went would be down for the next one
 }
@@ -1383,6 +1425,7 @@ void Line::read() {
 }
 static void begin(check::Status &s,bool tile=false) {
     status=&s;
+    resetButtons();
     offerTile=tile; shared::area->across=0;
     resize.reset();
     cluster::read();
@@ -1462,11 +1505,11 @@ static void step(unsigned ms) {
         else fingers();
         buttons(); assistant();
         updateTheme();
-        owner_();
+        if(!buttonDown) owner_();
         sounds[0].speak(door[Sound]);
         unsigned *want[2]={&shared::area->wantMain,&wantMap};
         for(unsigned i=0;i<2;i++) if(screen[i].line!=None && *want[i] && t-keyAt[i]>1000) { *want[i]=0; keyAt[i]=t; wholePicture(i?MapId:MainId); }
-    } else { if(resize.pending || resize.early) resize.reset(shared::Unknown); fingersDone=shared::area->fingers; keysDone=shared::area->keys; assistantDone=shared::area->assistant; takenSeen=shared::area->taken; returnedSeen=shared::area->returned; sound_=Theirs; }
+    } else { if(resize.pending || resize.early) resize.reset(shared::Unknown); resetButtons(); fingersDone=shared::area->fingers; assistantDone=shared::area->assistant; takenSeen=shared::area->taken; returnedSeen=shared::area->returned; sound_=Theirs; }
     checkOwner(false); // a failed event write invalidates the encrypted line immediately
     // What is open first: a new line may take the place of an old one.
     for(unsigned i=0;i<Lines;i++) if(ready[Doors+i] && lines[i].line==list[Doors+i]) lines[i].read();

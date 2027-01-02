@@ -88,13 +88,21 @@ static unsigned width(const Settings &settings=now) { static const unsigned shor
 static unsigned of(unsigned v,const Settings &settings=now) { return (v*width(settings)+320)/640; }
 // Larger physical dimensions describe a wider view to the phone at the same pixel
 // resolution. This also changes the scale of the native UI; the map app chooses its camera.
-static unsigned physical(unsigned mm,const Settings &settings) { return (mm*(120-4*settings[Zoom])+50)/100; }
+static unsigned physical(unsigned mm,const Settings &settings) {
+    const unsigned z=settings[Zoom];
+    // The far end follows VoCao V84: 210 x 158 mm at 960 x 720. Use
+    // five equal far-side steps, keeping the middle and the near side as before.
+    if(z<=Middle) return (mm*(55+3*(Middle-z))+27)/55;
+    return (mm*(120-4*z)+50)/100;
+}
 static unsigned physicalWidth(const Settings &settings=now) { return physical(of(110,settings),settings); }
 static unsigned physicalHeight(const Settings &settings=now) { return physical(width(settings)==960 ? 124 : of(83,settings),settings); }
 struct SafeArea { unsigned x,y,w,h; };
 static SafeArea safeArea(const Settings &settings=now) {
-    // The narrow rectangle keeps the cards and map focus between the gauge arcs.
-    return SafeArea{of(168,settings),of(36,settings),of(304,settings),of(373,settings)};
+    // V84 narrows the card to 296 output pixels. Our DIM draws rows 34..413,
+    // so keep its lower edge at 412 rather than extending to 416.
+    const unsigned w=of(296,settings),y=of(36,settings);
+    return SafeArea{(width(settings)-w)/2,y,w,of(412,settings)-y};
 }
 static const char *url(const Settings &settings=now) {
     static char all[160];

@@ -287,17 +287,20 @@ static int reviewResolution(const char *work) {
     using namespace session;
     static shared::Area memory; static check::Status s; resetLines(s,memory);
     dir=work; cluster::home=L"";
-    auto width=[](unsigned n) {
+    auto dimension=[](unsigned n,const char *field) {
         plist::Reader p; assert(p.open(message,n)); const auto displays=p.get(p.root(),"displays");
-        for(unsigned i=0;i<p.items(displays);i++) { const auto d=p.item(displays,i); if(p.small(p.get(d,"type"))==111) return p.small(p.get(d,"widthPixels")); }
+        for(unsigned i=0;i<p.items(displays);i++) { const auto d=p.item(displays,i); if(p.small(p.get(d,"type"))==111) return p.small(p.get(d,field)); }
         return 0u;
     };
+    auto width=[&](unsigned n) { return dimension(n,"widthPixels"); };
     int old[2],next[2]; assert(!socketpair(AF_UNIX,SOCK_STREAM,0,old) && !socketpair(AF_UNIX,SOCK_STREAM,0,next));
-    std::ofstream(dir+"/map-view",std::ios::binary).write("ADBDF2",6);
-    cluster::read(); owner=&lines[0]; owner->line=old[0]; s.now=1;
-    assert(width(owner->describe())==960);
+    std::ofstream(dir+"/map-view",std::ios::binary).write("ADBDA2",6);
+    cluster::read(); cluster::activate(cluster::now); owner=&lines[0]; owner->line=old[0]; s.now=1;
+    const unsigned original=owner->describe();
+    assert(width(original)==960 && dimension(original,"widthPhysical")==210 && dimension(original,"heightPhysical")==158);
     std::ofstream(dir+"/map-view",std::ios::binary).write("ADBCF2",6); memory.mapAsk++;
     bool reconnect=false; assert(cluster::readActive(reconnect) && reconnect && cluster::width()==960);
+    assert(dimension(owner->describe(),"widthPhysical")==210);
     lines[1].line=next[0]; assert(width(lines[1].describe())==800 && cluster::width()==960 && width(owner->describe())==960);
     std::ofstream(dir+"/map-view",std::ios::binary).write("ADBBF2",6); memory.mapAsk++;
     static plist::Writer build; u8 body[256]; Request r{}; r.body=body; r.size=build.finish(build.dict(),body,sizeof body);
@@ -375,7 +378,15 @@ int main(int n,char **a) {
                 shared::area->drawnEpoch=shared::epoch();
             }
         } else shared::area->viewingAt=shared::area->drawnTag=shared::area->drawnEpoch=0;
-        if(s.main && !shared::area->fingers) { for(unsigned v:{100u|200u<<10|1u<<20,300u|500u<<10|3u<<20,310u|510u<<10|3u<<20,310u|510u<<10,120u|220u<<10|1u<<20,600u|400u<<10|1u<<20|1u<<23}) shared::touch(v); shared::area->wantMain=1; for(unsigned k:{3u,4u,5u}) shared::press(k); } auto &a=*shared::area; if(shared::Microphone::rate(a.mic.ticket())==44100 && !a.mic.in) { const unsigned ticket=a.mic.ticket(); unsigned at=0; assert(a.mic.writable(ticket,at)>=1000); for(unsigned i=0;i<1000;i++) a.mic.data[(at+i)%shared::Microphone::Size]=(short)i; a.mic.commit(ticket,at+1000); a.taken=1; session::patience=700; }  static unsigned since_; if(a.taken==1 && !a.returned) { if(!since_) since_=GetTickCount(); if(GetTickCount()-since_>300) a.returned=1; } if(a.returned==1 && a.taken==1 && session::sound_==session::Theirs) a.taken=2; if(a.taken==2 && session::sound_==session::Taken) { a.taken=3; shared::press(3); } if(FILE *f=fopen((dir+"/stop").c_str(),"r")) { fclose(f); break; } }
+        if(s.main && !shared::area->fingers && (shared::keyTicket()&1)) {
+            for(unsigned v:{100u|200u<<10|1u<<20,300u|500u<<10|3u<<20,310u|510u<<10|3u<<20,310u|510u<<10,120u|220u<<10|1u<<20,600u|400u<<10|1u<<20|1u<<23}) shared::touch(v);
+            shared::area->wantMain=1;
+            for(unsigned key:{3u,4u,5u}) {
+                assert(shared::press(key));
+                assert(shared::pressQt(key,shared::keyTicket()));
+            }
+        }
+        auto &a=*shared::area; if(shared::Microphone::rate(a.mic.ticket())==44100 && !a.mic.in) { const unsigned ticket=a.mic.ticket(); unsigned at=0; assert(a.mic.writable(ticket,at)>=1000); for(unsigned i=0;i<1000;i++) a.mic.data[(at+i)%shared::Microphone::Size]=(short)i; a.mic.commit(ticket,at+1000); a.taken=1; session::patience=700; }  static unsigned since_; if(a.taken==1 && !a.returned) { if(!since_) since_=GetTickCount(); if(GetTickCount()-since_>300) a.returned=1; } if(a.returned==1 && a.taken==1 && session::sound_==session::Theirs) a.taken=2; if(a.taken==2 && session::sound_==session::Taken) { a.taken=3; shared::press(3); } if(FILE *f=fopen((dir+"/stop").c_str(),"r")) { fclose(f); break; } }
     session::finish();
     if(session::contact[0].down || session::contact[1].down) { puts("a finger stays down"); return 3; }
     std::ofstream(dir+"/sound",std::ios::binary).write((const char*)shared::area->sound[0].data,7680);

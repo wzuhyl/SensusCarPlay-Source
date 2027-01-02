@@ -44,6 +44,10 @@ int main() {
     ask(2,{0,0}); ask(2,{0,2}); assert(p==V({4})); ask(2,{1,0}); ask(2,{1,1}); ask(2,{1,2}); assert(p==V({4,5})); ask(2,{2,0}); ask(2,{2,2}); assert(p==V({4,5,3}));
     // The car's Bluetooth has let go: only the question counts, not an answer that looks like it
     shared::area->letting=clock_|1; ask(6,{},10); assert(shared::area->letting); ask(10,{}); assert(!shared::area->letting && p==V({4,5,3}));
+    // A long Play/Pause press without held reports is still one toggle.
+    ask(2,{2,0}); clock_+=2000; ask(2,{2,2}); assert(p==V({4,5,3,3}));
+    // Interleaved beginnings and releases of distinct media buttons.
+    p.clear(); ask(2,{0,0}); ask(2,{2,0}); ask(2,{0,2}); ask(2,{2,2}); assert(p==V({4,3}));
     // Quickly one after the other; other questions in between, whose answer looks like a button's number
     p.clear(); for(int i=0;i<3;i++) { ask(2,{0,0},-1,i&1); ask(2,{0,2},-1,i&1); } assert(p==V({4,4,4}));
     ask(6,{},2); ask(6,{},2,false); ask(0,{3}); ask(22,{1,2,3,4},17); ask(6,{},17); assert(p.size()==3);

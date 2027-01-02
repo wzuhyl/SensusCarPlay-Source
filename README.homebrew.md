@@ -18,6 +18,26 @@ This fork also isolates microphone capture across sessions, stops capture after 
 
 这只是绕行办法，不一定每台车都有效。如果无效，请带上车型与年份、IHU 版本、iOS 版本，以及 **工程模式 → 保存日志到 U 盘** 的日志报告到 [本 fork](https://github.com/wzuhyl/SensusCarPlay-Source) 反馈。
 
+## 1.0.34-vocarplay-beta5 — Instrument geometry, media keys and release packaging
+
+USB test build for IHU 3.2, app version 83, package ID `0x000000EB`, deployment part `31667039` version `DV`.
+
+- The widest instrument display setting now advertises 210 x 158 mm at 960 x 720. The safe rectangle follows the narrower VoCao V84 layout, with its lower edge fitted to our visible instrument plane. The standard setting remains 165 x 124 mm. Reconnect CarPlay to apply the display geometry.
+- The receiver and Qt window publish media keys through independent bounded queues. The receiver pairs duplicate inputs from the two paths, rejects stale session events and completes each HID press with a timed release. Genuine successive presses from one path retain their order.
+- Includes the previous navigation audio and instrument fixes. The release tool synchronizes version metadata, validates the ARM VBF and builds the installation archive with checksums and notes.
+
+## 1.0.34-vocarplay-beta4 — Media navigation output
+
+USB test build, app version 82 and deployment version `DU`. Navigation mixes directly into the media output when Media audio is selected. Switching audio routes and pausing music retain pending guidance audio. A standalone prompt on the selected media source has a short-audio fallback.
+
+## 1.0.34-vocarplay-beta3 — Complete navigation prompt playback
+
+USB test build, app version 81 and deployment version `DT`. The separate navigation output retains its loan through short pauses and drains submitted audio before returning it. Consecutive navigation streams keep compatible PCM, and a short receive window preserves late final datagrams.
+
+## 1.0.34-vocarplay-beta2 — Instrument settings and music information
+
+USB test build, app version 80 and deployment version `DS`. Instrument scene and display scale changes are advertised together on reconnect. The map can display music information below it; the former real-time tile setting also has a clearer explanation.
+
 ## 1.0.34-vocarplay-beta1 — First on-car test build of VoCarplay
 
 Pre-release for Volvo Sensus IHU 3.2 and the Homebrew USB installer. App version 79, package ID `0x000000EB`, deployment part `31667039` version `DQ`.

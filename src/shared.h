@@ -4,6 +4,7 @@
 #include "status.h"
 #include "appid.h"
 #include "queue.h"
+#include "media_keys.h"
 namespace shared {
 // Sound on its way: one side puts, the other takes. Each new stream starts at a sample boundary.
 struct Sound {
@@ -181,7 +182,7 @@ static inline bool touchLayout(unsigned place,unsigned confirmed,unsigned config
 struct Area {
     unsigned queue[6]; unsigned char ring[projection::Queue::Capacity];      // as queue.h reads it
     unsigned stop,wantMain,fingers,finger[64];           // fingers: how many were put; x | y<<10 | down<<20 | id<<23 (id: which of the two)
-    unsigned keys,key[8];                                // the car's buttons for the phone, put like the fingers: 3 play or pause, 4 next, 5 previous
+    unsigned keys,key[8];                                // reserved old key queue: keep Area35 and its audio recovery fields at their existing offsets
     check::Status status;
     Sound sound[2];                                      // the main one, and directions
     unsigned duck;                                       // since when the phone wants its music softer for a voice, 0: it does not (session.h)
@@ -218,6 +219,15 @@ struct Area {
     unsigned guidanceBorrowed,nativeBorrowed;             // HMI source 21 and QtVictoriaIF output requests still to be returned
 };
 static Area *area;
+#ifdef TEST
+static media_keys::Bus testKeys{};
+static media_keys::Bus *keyBus=&testKeys;
+#else
+static media_keys::Bus *keyBus;
+#endif
+static media_keys::Bus *mediaBus() { return __atomic_load_n(&keyBus,__ATOMIC_ACQUIRE); }
+static unsigned keyTicket() { auto *bus=mediaBus(); return bus ? bus->ticket() : 0; }
+static unsigned keyActivity() { auto *bus=mediaBus(); return bus ? bus->activity() : 0; }
 static inline bool stopRequested() { return area && __atomic_load_n(&area->stop,__ATOMIC_ACQUIRE); }
 static inline void requestStop() {
     if(area) { __atomic_store_n(&area->stop,1u,__ATOMIC_RELEASE); area->audio.halt(); }
@@ -239,14 +249,27 @@ static inline void configuration(unsigned shape) {
 }
 #ifndef TEST
 static bool open() {
-    if(area) return true;
+    if(area && mediaBus()) return true;
     HANDLE lib=LoadLibraryW(L"coredll.dll");
     auto create=lib ? (HANDLE(*)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*))GetProcAddressW(lib,L"CreateFileMappingW") : 0;
     auto map=lib ? (void*(*)(HANDLE,DWORD,DWORD,DWORD,DWORD))GetProcAddressW(lib,L"MapViewOfFile") : 0;
-    if(!create || !map) return false;
-    HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area35");
-    if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
-    if(!area) ihu_log(L"[shared] no memory, error %u",GetLastError());
+    if(!create || !map) return area!=0;
+    if(!area) {
+        HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(Area),APP_PREFIX_W L"Area35");
+        if(h && h!=INVALID_HANDLE_VALUE) area=(Area*)map(h,6,0,0,sizeof(Area));
+        if(!area) { ihu_log(L"[shared] no memory, error %u",GetLastError()); return false; }
+    }
+    // A separate mapping keeps the old audio loan notes and resource recovery
+    // accessible when the receiver or the app is being updated independently.
+    if(!mediaBus()) {
+        HANDLE h=create(INVALID_HANDLE_VALUE,0,4,0,sizeof(media_keys::Bus),APP_PREFIX_W L"MediaKeys1");
+        if(h && h!=INVALID_HANDLE_VALUE) {
+            auto *bus=(media_keys::Bus*)map(h,6,0,0,sizeof(media_keys::Bus));
+            if(bus) __atomic_store_n(&keyBus,bus,__ATOMIC_RELEASE);
+            else CloseHandle(h);
+        }
+        if(!mediaBus()) ihu_log(L"[shared] media keys unavailable, error %u",GetLastError());
+    }
     return area!=0;
 }
 #else
@@ -285,11 +308,12 @@ static bool put(const void *data,unsigned n) {
     return true;
 }
 // ---- the app's side of the finger
-static void press(unsigned v) {
-    const unsigned n=area->keys;
-    area->key[n%8]=v;
-    __atomic_store_n(&area->keys,n+1,__ATOMIC_RELEASE);
+static bool press(unsigned v) {
+    auto *bus=mediaBus(); if(!bus) return false;
+    const unsigned ticket=bus->ticket();
+    return bus->push(media_keys::Wheel,v,GetTickCount(),ticket);
 }
+static bool pressQt(unsigned v,unsigned ticket) { auto *bus=mediaBus(); return bus && bus->push(media_keys::Qt,v,GetTickCount(),ticket); }
 static void touch(unsigned v) {
     const unsigned n=area->fingers;
     area->finger[n%64]=v;

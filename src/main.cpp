@@ -189,7 +189,8 @@ public:
 
   // The buttons for play, next and previous come as keys, to the app that has the car's sound. After shell.cpp of
   // SensusAndroidAutoPlus by aaayd. At times only the end of a press is told.
-  int pressed=0; unsigned keysLogged=0;
+  media_keys::QtPresses mediaPresses{};
+  unsigned keysLogged=0;
   bool eventFilter(QObject *,QEvent *e) override {
     const int type=e->type();
     if(type!=QEvent::KeyPress && type!=QEvent::KeyRelease) return false;
@@ -198,9 +199,8 @@ public:
     if(keysLogged++<200) ihu_log(L"[host] key %x %s",code,type==QEvent::KeyPress ? L"down" : L"up");
     if(!key) return false;
     if(k->isAutoRepeat()) return true;
-    const bool now=type==QEvent::KeyPress || pressed!=key;
-    pressed=type==QEvent::KeyPress ? key : 0;
-    if(now && shared::area && shared::area->status.now) shared::press((unsigned)key);
+    const unsigned ticket=shared::keyTicket();
+    if(mediaPresses.tap((unsigned)key,type==QEvent::KeyPress,ticket) && (ticket&1)) shared::pressQt((unsigned)key,ticket);
     return true;
   }
 
