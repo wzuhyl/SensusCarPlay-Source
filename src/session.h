@@ -277,7 +277,7 @@ static void display(Node *to,bool map,bool dark,const cluster::Settings &setting
     const unsigned wide=map?cluster::width(settings):Width,high=map?cluster::of(480,settings):Height;
     w.set(d,"uuid",map?MapId:MainId); w.set(d,"type",map?111u:110u); w.set(d,"maxFPS",map ? 30u : 60u);
     w.set(d,"widthPixels",wide); w.set(d,"heightPixels",high);
-    w.set(d,"widthPhysical",map?cluster::of(110,settings):129u);
+    w.set(d,"widthPhysical",map?cluster::physicalWidth(settings):129u);
     w.set(d,"heightPhysical",map?cluster::physicalHeight(settings):148u);
     if(map) {
         // Describe a dedicated instrument cluster, as in VoCao WH/V75's AMap field tests.
@@ -430,8 +430,8 @@ static bool answer(S to,pairing::Cipher &c,const Request &r,unsigned code,const 
     t.add("Content-Length: "); t.add(n); t.add("\r\n\r\n");
     return send(to,c,t,body,n);
 }
-static unsigned mapAsked,mapTries,mapAskSeen,mapReadAt,keyAt[2],zoomSeq,zoomAt,sceneSeq,sceneAt;
-static void restartMapZoom() { zoomSeq=sceneSeq=0; cluster::restart(); }
+static unsigned mapAsked,mapTries,mapAskSeen,mapReadAt,keyAt[2],zoomSeq,zoomAt;
+static void restartMapZoom() { zoomSeq=0; cluster::restart(); }
 static struct { S line; pairing::Cipher c; u8 box[32768],plain[65536]; unsigned n,pn,cseq,recordAt; u8 shared[32]; bool wanted; const wchar_t *failure; } events;
 static void endEvents() { sock::close(events.line); events.line=None; events.n=events.pn=events.recordAt=0; events.c.on=false; events.wanted=false; events.failure=0; }
 static void failEvents(const wchar_t *reason) { endEvents(); events.failure=reason; }
@@ -691,16 +691,12 @@ static bool updateMapArea() {
     w.set(p,"animationDurationMillis",0u); w.set(p,"adjacentViewAreas",w.array());
     return command("updateViewArea",p);
 }
-static void askMap(bool refresh=false,bool layoutChange=false) {
+static void askMap(bool refresh=false) {
     const char *url=cluster::url();
     w.clear();
     Node *p=w.dict();
     w.set(p,"uuid",MapId); w.set(p,"url",url);
     const bool shown=command("showUI",p);
-    if(layoutChange) {
-        if(shown) { sceneSeq=events.cseq; sceneAt=GetTickCount(); }
-        else cluster::sceneResult(false,GetTickCount());
-    }
     themeStep(MapNight,shared::theme(),true);
     ihu_log(L"[map] view area requested: %u",updateMapArea());
     const bool key=!refresh && wholePicture(MapId);
@@ -728,20 +724,11 @@ static void mapReply(unsigned id,unsigned code) {
         cluster::zoomResult(cluster::pendingStep,code==200);
         ihu_log(L"[map] zoom CSeq %u status %u, acknowledged level %u",id,code,cluster::zoomAcknowledged);
     }
-    if(sceneSeq==id) {
-        sceneSeq=0;
-        cluster::sceneResult(code==200,GetTickCount());
-        ihu_log(L"[map] layout CSeq %u status %u",id,code);
-    }
 }
 static void expireMapReplies(unsigned t) {
     if(zoomSeq && t-zoomAt>=ReplyMost) {
         ihu_log(L"[map] zoom CSeq %u had no reply, steps paused until a new scene or stream",zoomSeq);
         zoomSeq=0; cluster::zoomTimeout();
-    }
-    if(sceneSeq && t-sceneAt>=ReplyMost) {
-        ihu_log(L"[map] layout CSeq %u had no reply, zoom paused",sceneSeq);
-        sceneSeq=0; cluster::sceneResult(false,t);
     }
 }
 // Match only a response that identifies its request. An unnumbered HID ACK must
@@ -1093,7 +1080,7 @@ static void endSession() {
 void Line::end() { if(owner==this) { endSession(); ++status->ended; } sock::close(line); line=None; n=pn=0; c.on=false; good=described=false; verify.open=setup.open=false; }
 unsigned Line::describe() {
     if(owner==this) {
-        memcpy(advertised,cluster::now,cluster::Count);
+        cluster::describe(advertised);
         advertisedAsk=mapAskSeen; advertisedDark=clusterDark; described=true;
         return info(advertised,advertisedDark);
     }
@@ -1180,13 +1167,14 @@ bool Line::session(const Request &r) {
         // A phone may omit /info. For a repeat SETUP on the active line, keep
         // its existing geometry; otherwise read the current saved settings.
         advertisedAsk=__atomic_load_n(&shared::area->mapAsk,__ATOMIC_ACQUIRE);
-        if(owner==this) memcpy(advertised,cluster::now,cluster::Count);
+        if(owner==this) cluster::describe(advertised);
         else cluster::read(advertised);
         advertisedDark=shared::theme()==shared::Dark;
         described=true;
     }
     if(owner && owner!=this) owner->end(); else endSession();
-    memcpy(cluster::now,advertised,cluster::Count);
+    cluster::activate(advertised);
+    restartMapZoom();
     mapAskSeen=advertisedAsk;
     clusterDark=advertisedDark;
     shared::clear();
@@ -1360,6 +1348,7 @@ static void begin(check::Status &s,bool tile=false) {
     offerTile=tile; shared::area->across=0;
     resize.reset();
     cluster::read();
+    cluster::activate(cluster::now);
     restartMapZoom();
     for(Line &l:lines) l.line=None;
     for(unsigned i=Sound;i<Doors;i++) sock::room(door[i]);
@@ -1405,21 +1394,12 @@ static void step(unsigned ms) {
     const unsigned mapRequest=__atomic_load_n(&shared::area->mapAsk,__ATOMIC_ACQUIRE);
     if(events.line!=None && status->now && mapRequest!=mapAskSeen && t-mapReadAt>=100) {
         mapReadAt=t;
-        const unsigned oldView=cluster::now[cluster::View],oldSide=cluster::now[cluster::Side],oldEta=cluster::now[cluster::Eta];
         bool reconnect=false;
         // Read only after the UI has written a setting. A temporarily unavailable file is retried
         // without discarding the live configuration or restarting the zoom.
         if(cluster::readActive(reconnect)) {
             mapAskSeen=mapRequest;
-            if(reconnect) ihu_log(L"[map] the new geometry needs a new connection");
-            const bool newScene=oldView!=cluster::now[cluster::View];
-            const bool newSide=oldSide!=cluster::now[cluster::Side] && cluster::now[cluster::View]!=cluster::MapOnly;
-            if((newScene || newSide || oldEta!=cluster::now[cluster::Eta]) && !mapSuspended) {
-                cluster::sceneRequested();
-                zoomSeq=sceneSeq=0;
-                mapTries=0; mapAsked=0;
-                askMap(false,true);
-            }
+            if(reconnect) ihu_log(L"[map] the new scene or display scale will be used on the next connection");
         }
     }
     if(screen[1].mapRetry) {

@@ -1,6 +1,6 @@
 # 实车验证状态
 
-> 本文档由 [README](../README.md) 迁出，逐项记录原项目截至 CN 1.0.34-beta-cn 的实车验证情况。VoCarplay 1.0.34-vocarplay-beta1 已完成本机回归与安装包校验，实际车机验证待完成。
+> 本文档由 [README](../README.md) 迁出，逐项记录原项目截至 CN 1.0.34-beta-cn 的实车验证情况。VoCarplay beta1 已有实车反馈：修改仪表设置后转向提示和 ETA 偶发消失，重新连接可恢复；高德的相对缩放未生效。beta2 已调整相关实现，待复测。
 > 已知限制与后续计划见 [known-issues.md](known-issues.md)；版本改动见 [changelog.md](changelog.md)。
 
 ## 实车情况

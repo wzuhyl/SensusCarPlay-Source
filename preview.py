@@ -184,6 +184,9 @@ calls.clear(); press('mapSideOption1'); assert calls == [], calls
 assert find(root, 'mapSideOption1').property('opacity') < 1, find(root, 'mapSideOption1').property('opacity')
 assert find(root, 'mapViewOption3') is None
 root.setProperty('mapView', 0)
+dash = find(root, 'dashScroll')
+assert dash.property('contentHeight') > dash.height()
+dash.setProperty('contentY', dash.property('contentHeight') - dash.height()); QTest.qWait(40)
 for idx in (0, 1, 2, 3):
     root.setProperty('mapSize', idx); QTest.qWait(20)
     calls.clear(); press(f'mapSizeOption{idx}'); assert calls == [256 + 48 + idx], (idx, calls)
@@ -200,13 +203,18 @@ calls.clear(); press('mapZoomIn'); assert calls == [], calls
 root.setProperty('mapZoom', 0); QTest.qWait(20)
 calls.clear(); press('mapZoomOut'); assert calls == [], calls
 root.setProperty('mapZoom', 5)
+dash.setProperty('contentY', 0); QTest.qWait(40)
 for eta, want in ((1, 256 + 32), (0, 256 + 32 + 1)):
     root.setProperty('mapEta', eta); QTest.qWait(20)
     calls.clear(); press('mapEtaSwitch'); assert calls == [want], (eta, calls)
-calls.clear(); press('settingsReset'); assert calls == [256, 275, 289, 307, 325], calls
+assert root.property('mapSong') == 2
+for idx in range(3):
+    calls.clear(); press(f'mapSongOption{idx}'); assert calls == [256 + 80 + idx], (idx, calls)
+calls.clear(); press('settingsReset'); assert calls == [256, 275, 289, 307, 325, 338], calls
 assert find(root, 'settingsReset').mapToItem(root, QPointF(0, 0)).y() > 700
 assert find(root, 'settingsNote').width() < root.width() - 72 - 100
 root.setProperty('mapView', 0); root.setProperty('mapSide', 3); root.setProperty('mapEta', 1); root.setProperty('mapSize', 3); root.setProperty('mapZoom', 5); QTest.qWait(20)
+dash.setProperty('contentY', 0)
 calls.clear(); press('settingsTab0'); QTest.qWait(30)
 assert root.property('settingsTab') == 0
 assert any(c.property('text') == '地图 + 导航 · 960 × 720 · 标准 · 到达时间开' for c in find(root, 'settingsDashEntry').childItems()), [c.property('text') for c in find(root, 'settingsDashEntry').childItems()]

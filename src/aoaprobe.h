@@ -377,7 +377,7 @@ static int awaitAccessory(DWORD ms, const found *p) {
 
 static unsigned probe() {
   stage = 0;
-    AOA(L"[aoa] ==== probe start (" APP_NAME_W L" 1.0.34-vocarplay-beta1) ====");
+    AOA(L"[aoa] ==== probe start (" APP_NAME_W L" 1.0.34-vocarplay-beta2) ====");
   open_aoa();
   listDevices();
   if(aoa == INVALID_HANDLE_VALUE) {

@@ -26,5 +26,8 @@ clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefine
 clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/car.cpp -o "$T/car" & ids+=($!)
 clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/night.cpp -o "$T/night" & ids+=($!)
 clang++ -std=c++17 -O1 -g -w -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/cluster.cpp -o "$T/cluster" & ids+=($!)
+clang++ -std=c++17 -O1 -g -w -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/title.cpp -o "$T/title" & ids+=($!)
+clang++ -std=c++17 -O1 -g -w -fsanitize=address,undefined -fno-sanitize=function -Itests/fake tests/under.cpp -o "$T/under" & ids+=($!)
+clang++ -std=c++17 -O1 -g -Wall -fsanitize=address,undefined tests/thumb.cpp -o "$T/thumb" & ids+=($!)
 clang++ -std=c++17 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined tests/carlife.cpp "$T"/br/*.o -o "$T/carlife" & ids+=($!)
 for i in "${ids[@]}"; do wait "$i"; done

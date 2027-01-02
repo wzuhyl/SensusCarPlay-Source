@@ -337,7 +337,7 @@ int main(int n,char **a) {
         if(s.main && !themeChanged) { shared::area->theme=watchMap?shared::Light:shared::Dark; themeChanged=true; }
         if(watchMap) {
             const std::string settings=slurp(dir+"/map-view");
-            if((settings.size()==cluster::Count || settings.size()==cluster::Count+1) && settings!=mapSettings) {
+            if(settings.size()>=cluster::Song && settings.size()<=cluster::Count+2 && settings!=mapSettings) {
                 mapSettings=settings;
                 __atomic_add_fetch(&shared::area->mapAsk,1u,__ATOMIC_RELEASE);
             }

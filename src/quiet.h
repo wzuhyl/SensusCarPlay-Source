@@ -14,6 +14,7 @@ static HANDLE (*openOf)(DWORD,BOOL,DWORD);
 static HANDLE (*snapshot)(DWORD,DWORD); static BOOL (*done)(HANDLE),(*first)(HANDLE,void*),(*next)(HANDLE,void*);
 static HANDLE program;
 static DWORD programId;
+static unsigned available;
 static volatile int wanted,over,on;                       // on: we have set it, and it is to be cleared
 static bool never;                                        // another program, or it cannot be written
 static unsigned lookAt,again;
@@ -38,6 +39,11 @@ static void listen() {
 enum : unsigned { Named=5, Label=0x34, Own=0xc, Often=50 };
 static volatile int shown,named;                          // shown: the phone is with us; named: the number is ours
 static volatile unsigned turn;                            // goes up with each change: tiles.h then has the HMI ask anew
+static volatile unsigned titles,connection;               // metadata notifications and the current CarPlay session
+static volatile bool silent;                              // song display is off
+static void (*also)();
+static bool (*restoreAlso)();
+static void (*crashAlso)();
 static DWORD labelAt;
 static unsigned renamed;
 // Read failures can be transient. Only forget a value we changed if the
@@ -170,6 +176,7 @@ static LONG onCrash(void **p) {
        h==__atomic_load_n(&program,__ATOMIC_ACQUIRE)) {
         number=0; writeOf(h,(void*)(size_t)(at+Label),&number,4,&n);
     }
+    if(crashAlso) crashAlso();
     return 0;
 }
 // A run that was killed has left it on. The radio's own use of it lasts a moment only.
@@ -191,18 +198,21 @@ static void repair() {
 }
 static DWORD run(void*) {
     if(!lookUp()) return 1;
+    __atomic_store_n(&available,1u,__ATOMIC_RELEASE);
     auto handler=(void*(*)(DWORD,LONG(*)(void**)))GetProcAddressW(LoadLibraryW(L"coredll.dll"),L"AddVectoredExceptionHandler");
     if(handler) handler(1,onCrash);
     repair();
-    while(!__atomic_load_n(&over,__ATOMIC_ACQUIRE)) { step(); label(); if(!never) listen(); Sleep(200); }
+    while(!__atomic_load_n(&over,__ATOMIC_ACQUIRE)) { step(); label(); if(!never) { listen(); if(also) also(); } else if(restoreAlso) restoreAlso(); Sleep(200); }
     shown=wanted=0;
     for(unsigned i=0;;i++) {
         label(); const bool released=off();
-        if(released && !named) break;
+        const bool titleReleased=!restoreAlso || restoreAlso();
+        if(released && !named && titleReleased) break;
         if(i==10) ihu_log(L"[quiet] waiting for the radio's CarPlay settings to be restored");
         Sleep(i<10 ? 100 : 500);
     }
     drop();
+    __atomic_store_n(&available,0u,__ATOMIC_RELEASE);
     return 0;
 }
 }

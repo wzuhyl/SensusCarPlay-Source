@@ -179,7 +179,7 @@ try:
     assert (d[110]['widthPixels'], d[110]['heightPixels']) == (canvas, 856)
     assert (d[111]['widthPixels'], d[111]['heightPixels']) == tuple(map(int, map_size.split('x'))) and d[111]['initialURL'] == map_url
     assert d[111]['properties'] == ['Instrument Cluster'] and d[111]['features'] == 0 and d[111]['maxFPS'] == 30
-    assert (d[111]['widthPhysical'], d[111]['heightPhysical']) == ((138, 104) if zoom else (165, 124))
+    assert (d[111]['widthPhysical'], d[111]['heightPhysical']) == ((127, 96) if zoom else (165, 124))
     assert {'altScreen', 'viewAreas'} <= set(info['extendedFeatures'])
     assert all(x['audioOutputFormats'] == 0x800 for x in info['audioFormats'] if x['type'] == 101)    # of several the phone takes the lowest
     assert info['features'] == 0x6144540380 and info['modes']['appStates'][1]['speechMode'] == -1.0 and len(info['audioFormats']) == 8 and all(x['type'] < 102 and x['audioOutputFormats'] < 0x1000 for x in info['audioFormats']) and len(info['hidDevices'][0]['hidDescriptor']) == 109
@@ -303,17 +303,26 @@ try:
         assert next_map_command() == map_theme(not zoom)
         assert next_map_command() == commands[2]
     if zoom:
+        # The saved scale was advertised with the viewport, so only later live changes
+        # send relative commands. Changing the scene itself waits for a reconnect.
+        pending=work+'/data/map-view.next'
+        with open(pending, 'wb') as settings:
+            settings.write(b'BDACJ2A3')
+        os.replace(pending, work+'/data/map-view')
         # A refused step is retried in the same direction; it cannot advance the acknowledged scale.
         assert next_map_command(400) == {'type': 'changeMapZoomLevel', 'params': {'uuid': d[111]['uuid'], 'zoomDirection': 0}}
         for _ in range(2):
             assert next_map_command() == {'type': 'changeMapZoomLevel', 'params': {'uuid': d[111]['uuid'], 'zoomDirection': 0}}
-        # Returning the slider to standard reverses those steps without re-opening the map scene.
-        pending=work+'/data/map-view.next'
+        pending_display = next(x for x in l.ask('GET', '/info')['displays'] if x['type'] == 111)
+        assert pending_display['initialURL'] == map_url and pending_display['widthPhysical'] == 127
+        # Returning to the negotiated scale reverses those steps without re-opening the map scene.
         with open(pending, 'wb') as settings:
-            settings.write(b'ADBCF2')
+            settings.write(b'ADBCH2C3')
         os.replace(pending, work+'/data/map-view')
         for _ in range(2):
             assert next_map_command() == {'type': 'changeMapZoomLevel', 'params': {'uuid': d[111]['uuid'], 'zoomDirection': 1}}
+        current = next(x for x in l.ask('GET', '/info')['displays'] if x['type'] == 111)
+        assert current['initialURL'] == map_url and current['widthPhysical'] == 127 and current['heightPhysical'] == 96
     if tile:
         uuid = d[110]['uuid']
         scenario = os.getenv('LIVE_TILE')
@@ -501,7 +510,7 @@ if tile:
         assert '[view] area 1 accepted: 0' in out
 if zoom:
     assert re.search(r'\[theme\] part 1 CSeq \d+ status 400', out)
-    assert re.search(r'\[map\] zoom CSeq \d+ status 400, acknowledged level 5', out)
+    assert re.search(r'\[map\] zoom CSeq \d+ status 400, acknowledged level 7', out)
 st = out.rsplit('status ', 1)[1]
 sessions = 3 if recovery else 1
 assert f'main {n1} {canvas}x856 map {n2} {map_size} broken {n2} audio 6 ended {sessions}' in st and f'paired 1 verified 1 chip 1 session {sessions} offers 1 live 1 events 1' in st, st

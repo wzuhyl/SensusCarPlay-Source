@@ -77,6 +77,7 @@ property int autoStart: 0
     property int mapEta: 1                               // 仪表地图显示到达剩余时间
     property int mapSize: 3                              // 仪表分辨率：640 / 720 / 800 / 960
     property int mapZoom: 5                              // 仪表地图缩放：0 最远，5 标准，10 最近
+    property int mapSong: 2                              // 仪表音乐信息：0 关闭，1 切歌时，2 始终显示
     property int settingsTab: 0                          // 设置页：0 通用，1 仪表显示，2 测试
     property int audioRoute: 1                           // CarPlay 声音：0 原车导航，1 媒体音频，2 语音助手音频
     property int audioDuck: 2                            // 导航播报时压低媒体音量：0 不压低，1 轻微，2 标准，3 深度
@@ -145,7 +146,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
     property int knocks: 0
     property int far: 0
     property bool eng: false               // 工程模式（隐藏入口：轻点右下角版本号 5 次）
-    property string versionText: "1.0.34-vocarplay-beta1"  // 1.0.34 vocarplay beta1
+    property string versionText: "1.0.34-vocarplay-beta2"
     property string blueGuide: "无线测试："+(blue===1 ?
         (now ? (mainPictures ? "成功，CarPlay 已在无数据线的情况下运行。" : "iPhone 已连接，等待画面。") : live ? "iPhone 断开了，可能稍后回来。" : joined ? "iPhone 已通过 Wi-Fi 连上，请解锁并允许 CarPlay。" :
          blueStep<2 ? "正在启动。" : blueStep===2 ? "请在 iPhone 上关闭再打开蓝牙。一分钟内没有反应的话，在 iPhone 上删除这台车并重新配对。" :
@@ -720,151 +721,187 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                 objectName: "dashTab"
                 visible: root.settingsTab === 1
                 x: 36; y: 164; width: parent.width - 72; height: parent.height - 164
-                Rectangle {
-                    id: showCard
-                    width: parent.width; height: 104; radius: 24
-                    color: root.cCard; border.color: root.cBorder; border.width: 1
-                    Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "显示内容" }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 260; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: "车机屏幕上展示什么" }
-                    Rectangle {
-                        id: showSeg; x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
-                        color: root.cSegTrack; border.color: root.cBorder; border.width: 1
-                        Row {
-                            anchors.fill: parent; anchors.margins: 4; spacing: 4
-                            Repeater {
-                                model: ["地图 + 导航", "仅地图", "仅导航"]
-                                Rectangle {
-                                    objectName: "mapViewOption" + index
-                                    width: (showSeg.width - 16) / 3; height: parent.height; radius: 11
-                                    color: root.mapView === index ? root.cFill : "transparent"
-                                    Text {
-                                        anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
-                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
-                                        font.pixelSize: 17; font.bold: root.mapView === index
-                                        color: root.mapView === index ? root.cOnFill : root.cText; text: modelData
+                Flickable {
+                    id: dashScroll
+                    objectName: "dashScroll"
+                    anchors.top: parent.top; width: parent.width; height: parent.height - 80
+                    contentWidth: width; contentHeight: dashCards.height
+                    clip: true; boundsBehavior: Flickable.StopAtBounds; flickableDirection: Flickable.VerticalFlick
+                    Item {
+                        id: dashCards
+                        width: dashScroll.width; height: zoomCard.y + zoomCard.height + 8
+                        Rectangle {
+                            id: showCard
+                            width: parent.width; height: 104; radius: 24
+                            color: root.cCard; border.color: root.cBorder; border.width: 1
+                            Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "显示内容" }
+                            Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 260; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: "下次连接生效" }
+                            Rectangle {
+                                id: showSeg; x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
+                                color: root.cSegTrack; border.color: root.cBorder; border.width: 1
+                                Row {
+                                    anchors.fill: parent; anchors.margins: 4; spacing: 4
+                                    Repeater {
+                                        model: ["地图 + 导航", "仅地图", "仅导航"]
+                                        Rectangle {
+                                            objectName: "mapViewOption" + index
+                                            width: (showSeg.width - 16) / 3; height: parent.height; radius: 11
+                                            color: root.mapView === index ? root.cFill : "transparent"
+                                            Text {
+                                                anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
+                                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
+                                                font.pixelSize: 17; font.bold: root.mapView === index
+                                                color: root.mapView === index ? root.cOnFill : root.cText; text: modelData
+                                            }
+                                            MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + index) }
+                                        }
                                     }
-                                    MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + index) }
                                 }
                             }
                         }
-                    }
-                }
-                Rectangle {
-                    id: sideCard
-                    y: showCard.y + showCard.height + 16; width: parent.width; height: 104; radius: 24
-                    color: root.cCard; border.color: root.cBorder; border.width: 1
-                    Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "导航提示位置" }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 240; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: root.mapView !== 1 ? "地图 + 导航 / 仅导航" : "仅地图不显示提示" }
-                    Rectangle {
-                        id: sideSeg; x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
-                        color: root.cSegTrack; border.color: root.cBorder; border.width: 1
-                        Row {
-                            anchors.fill: parent; anchors.margins: 4; spacing: 4
-                            Repeater {
-                                model: ["自动", "左侧", "右侧", "顶部"]
-                                Rectangle {
-                                    objectName: "mapSideOption" + index
-                                    width: (sideSeg.width - 20) / 4; height: parent.height; radius: 11
-                                    opacity: root.mapView !== 1 && root.libraries !== 1 ? 1 : 0.45
-                                    color: root.mapSide === index && root.mapView !== 1 ? root.cFill : "transparent"
-                                    Text {
-                                        anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
-                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
-                                        font.pixelSize: 17; font.bold: root.mapSide === index && root.mapView !== 1
-                                        color: font.bold ? root.cOnFill : root.cText; text: modelData
+                        Rectangle {
+                            id: sideCard
+                            y: showCard.y + showCard.height + 16; width: parent.width; height: 104; radius: 24
+                            color: root.cCard; border.color: root.cBorder; border.width: 1
+                            Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "导航提示位置" }
+                            Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 240; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: root.mapView !== 1 ? "地图 + 导航 / 仅导航" : "仅地图不显示提示" }
+                            Rectangle {
+                                id: sideSeg; x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
+                                color: root.cSegTrack; border.color: root.cBorder; border.width: 1
+                                Row {
+                                    anchors.fill: parent; anchors.margins: 4; spacing: 4
+                                    Repeater {
+                                        model: ["自动", "左侧", "右侧", "顶部"]
+                                        Rectangle {
+                                            objectName: "mapSideOption" + index
+                                            width: (sideSeg.width - 20) / 4; height: parent.height; radius: 11
+                                            opacity: root.mapView !== 1 && root.libraries !== 1 ? 1 : 0.45
+                                            color: root.mapSide === index && root.mapView !== 1 ? root.cFill : "transparent"
+                                            Text {
+                                                anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
+                                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
+                                                font.pixelSize: 17; font.bold: root.mapSide === index && root.mapView !== 1
+                                                color: font.bold ? root.cOnFill : root.cText; text: modelData
+                                            }
+                                            MouseArea { anchors.fill: parent; enabled: root.libraries !== 1 && root.mapView !== 1; onClicked: root.probe(256 + 16 + index) }
+                                        }
                                     }
-                                    MouseArea { anchors.fill: parent; enabled: root.libraries !== 1 && root.mapView !== 1; onClicked: root.probe(256 + 16 + index) }
                                 }
                             }
                         }
-                    }
-                }
-                Rectangle {
-                    id: sizeCard
-                    y: sideCard.y + sideCard.height + 16; width: parent.width; height: 104; radius: 24
-                    color: root.cCard; border.color: root.cBorder; border.width: 1
-                    Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "分辨率" }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 240; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: "下次连接生效" }
-                    Rectangle {
-                        id: sizeSeg; x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
-                        color: root.cSegTrack; border.color: root.cBorder; border.width: 1
-                        Row {
-                            anchors.fill: parent; anchors.margins: 4; spacing: 4
-                            Repeater {
-                                model: ["640 × 480", "720 × 540", "800 × 600", "960 × 720"]
-                                Rectangle {
-                                    objectName: "mapSizeOption" + index
-                                    width: (sizeSeg.width - 20) / 4; height: parent.height; radius: 11
-                                    color: root.mapSize === index ? root.cFill : "transparent"
-                                    Text {
-                                        anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
-                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
-                                        font.pixelSize: 17; font.bold: root.mapSize === index
-                                        color: root.mapSize === index ? root.cOnFill : root.cText; text: modelData
+                        Rectangle {
+                            id: etaCard
+                            y: sideCard.y + sideCard.height + 16; width: parent.width; height: 76; radius: 24
+                            color: root.cCard; border.color: root.cBorder; border.width: 1
+                            Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "到达剩余时间" }
+                            Text { x: 24; y: 42; width: parent.width - 124; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 13; lineHeight: 1.2; color: root.cSub; text: "在地图上显示预计到达时间" }
+                            Rectangle {
+                                objectName: "mapEtaSwitch"
+                                anchors.right: parent.right; anchors.rightMargin: 24; y: 18; width: 64; height: 38; radius: 19
+                                opacity: root.libraries !== 1 ? 1 : 0.45
+                                color: root.mapEta ? root.cGreen : root.cSwitchOff
+                                Rectangle { x: root.mapEta ? 29 : 3; y: 3; width: 32; height: 32; radius: 16; color: "white" }
+                                MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + 32 + (root.mapEta ? 0 : 1)) }
+                            }
+                        }
+                        Rectangle {
+                            id: songCard
+                            y: etaCard.y + etaCard.height + 16; width: parent.width; height: 104; radius: 24
+                            color: root.cCard; border.color: root.cBorder; border.width: 1
+                            Text { x: 24; y: 16; font.pixelSize: 20; font.bold: true; color: root.cText; text: "地图下方音乐信息" }
+                            Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; font.pixelSize: 14; color: root.cSub; text: "立即生效" }
+                            Rectangle {
+                                id: songSeg
+                                x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
+                                color: root.cSegTrack; border.color: root.cBorder; border.width: 1
+                                Row {
+                                    anchors.fill: parent; anchors.margins: 4; spacing: 4
+                                    Repeater {
+                                        model: ["关闭", "切歌时", "始终显示"]
+                                        Rectangle {
+                                            objectName: "mapSongOption" + index
+                                            width: (songSeg.width - 16) / 3; height: parent.height; radius: 11
+                                            color: root.mapSong === index ? root.cFill : "transparent"
+                                            Text { anchors.centerIn: parent; font.pixelSize: 17; font.bold: root.mapSong === index; color: root.mapSong === index ? root.cOnFill : root.cText; text: modelData }
+                                            MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + 80 + index) }
+                                        }
                                     }
-                                    MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + 48 + index) }
                                 }
                             }
                         }
-                    }
-                }
-                Rectangle {
-                    id: zoomCard
-                    y: sizeCard.y + sizeCard.height + 16; width: parent.width; height: 132; radius: 24
-                    color: root.cCard; border.color: root.cBorder; border.width: 1
-                    Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "地图缩放" }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 220; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: "− 更远，+ 更近" }
-                    Rectangle {
-                        objectName: "mapZoomOut"
-                        x: 24; y: 44; width: 48; height: 44; radius: 14
-                        color: zoomOutTap.pressed ? root.cRowSel : root.cSegTrack
-                        opacity: root.mapZoom > 0 && root.libraries !== 1 ? 1 : 0.45
-                        border.color: root.cBorder; border.width: 1
-                        Text { anchors.centerIn: parent; font.pixelSize: 26; color: root.cText; text: "−" }
-                        MouseArea { id: zoomOutTap; anchors.fill: parent; enabled: root.libraries !== 1 && root.mapZoom > 0; onClicked: root.probe(256 + 64 + root.mapZoom - 1) }
-                    }
-                    Rectangle {
-                        objectName: "mapZoomIn"
-                        x: parent.width - width - 24; y: 44; width: 48; height: 44; radius: 14
-                        color: zoomInTap.pressed ? root.cRowSel : root.cSegTrack
-                        opacity: root.mapZoom < 10 && root.libraries !== 1 ? 1 : 0.45
-                        border.color: root.cBorder; border.width: 1
-                        Text { anchors.centerIn: parent; font.pixelSize: 26; color: root.cText; text: "+" }
-                        MouseArea { id: zoomInTap; anchors.fill: parent; enabled: root.libraries !== 1 && root.mapZoom < 10; onClicked: root.probe(256 + 64 + root.mapZoom + 1) }
-                    }
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter; y: 54; width: 260; horizontalAlignment: Text.AlignHCenter
-                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
-                        font.pixelSize: 20; font.bold: root.mapZoom !== 5
-                        color: root.mapZoom === 5 ? root.cSub : root.cText; text: root.zoomText()
-                    }
-                    Row {
-                        objectName: "mapZoomDots"
-                        anchors.horizontalCenter: parent.horizontalCenter; y: 92; spacing: 2
-                        Repeater {
-                            model: 11
-                            Item {
-                                objectName: "mapZoomDot" + index
-                                width: 22; height: 28
-                                Rectangle { anchors.centerIn: parent; width: 8; height: 8; radius: 4; color: index === root.mapZoom ? root.cFill : root.cBorder }
-                                MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + 64 + index) }
+                        Rectangle {
+                            id: sizeCard
+                            y: songCard.y + songCard.height + 16; width: parent.width; height: 104; radius: 24
+                            color: root.cCard; border.color: root.cBorder; border.width: 1
+                            Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "分辨率" }
+                            Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 240; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: "下次连接生效" }
+                            Rectangle {
+                                id: sizeSeg; x: 24; y: 44; width: parent.width - 48; height: 48; radius: 14
+                                color: root.cSegTrack; border.color: root.cBorder; border.width: 1
+                                Row {
+                                    anchors.fill: parent; anchors.margins: 4; spacing: 4
+                                    Repeater {
+                                        model: ["640 × 480", "720 × 540", "800 × 600", "960 × 720"]
+                                        Rectangle {
+                                            objectName: "mapSizeOption" + index
+                                            width: (sizeSeg.width - 20) / 4; height: parent.height; radius: 11
+                                            color: root.mapSize === index ? root.cFill : "transparent"
+                                            Text {
+                                                anchors.centerIn: parent; width: parent.width - 10; horizontalAlignment: Text.AlignHCenter
+                                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
+                                                font.pixelSize: 17; font.bold: root.mapSize === index
+                                                color: root.mapSize === index ? root.cOnFill : root.cText; text: modelData
+                                            }
+                                            MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + 48 + index) }
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                Rectangle {
-                    id: etaCard
-                    y: zoomCard.y + zoomCard.height + 16; width: parent.width; height: 76; radius: 24
-                    color: root.cCard; border.color: root.cBorder; border.width: 1
-                    Text { x: 24; y: 16; width: 200; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "到达剩余时间" }
-                    Text { x: 24; y: 42; width: parent.width - 124; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 13; lineHeight: 1.2; color: root.cSub; text: "在地图上显示预计到达时间" }
-                    Rectangle {
-                        objectName: "mapEtaSwitch"
-                        anchors.right: parent.right; anchors.rightMargin: 24; y: 18; width: 64; height: 38; radius: 19
-                        opacity: root.libraries !== 1 ? 1 : 0.45
-                        color: root.mapEta ? root.cGreen : root.cSwitchOff
-                        Rectangle { x: root.mapEta ? 29 : 3; y: 3; width: 32; height: 32; radius: 16; color: "white" }
-                        MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + 32 + (root.mapEta ? 0 : 1)) }
+                        Rectangle {
+                            id: zoomCard
+                            y: sizeCard.y + sizeCard.height + 16; width: parent.width; height: 132; radius: 24
+                            color: root.cCard; border.color: root.cBorder; border.width: 1
+                            Text { x: 24; y: 16; width: 240; horizontalAlignment: Text.AlignLeft; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 20; font.bold: true; color: root.cText; text: "地图显示范围" }
+                            Text { anchors.right: parent.right; anchors.rightMargin: 24; y: 20; width: 240; horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14; font.pixelSize: 14; color: root.cSub; text: "− 更远，+ 更近" }
+                            Rectangle {
+                                objectName: "mapZoomOut"
+                                x: 24; y: 44; width: 48; height: 44; radius: 14
+                                color: zoomOutTap.pressed ? root.cRowSel : root.cSegTrack
+                                opacity: root.mapZoom > 0 && root.libraries !== 1 ? 1 : 0.45
+                                border.color: root.cBorder; border.width: 1
+                                Text { anchors.centerIn: parent; font.pixelSize: 26; color: root.cText; text: "−" }
+                                MouseArea { id: zoomOutTap; anchors.fill: parent; enabled: root.libraries !== 1 && root.mapZoom > 0; onClicked: root.probe(256 + 64 + root.mapZoom - 1) }
+                            }
+                            Rectangle {
+                                objectName: "mapZoomIn"
+                                x: parent.width - width - 24; y: 44; width: 48; height: 44; radius: 14
+                                color: zoomInTap.pressed ? root.cRowSel : root.cSegTrack
+                                opacity: root.mapZoom < 10 && root.libraries !== 1 ? 1 : 0.45
+                                border.color: root.cBorder; border.width: 1
+                                Text { anchors.centerIn: parent; font.pixelSize: 26; color: root.cText; text: "+" }
+                                MouseArea { id: zoomInTap; anchors.fill: parent; enabled: root.libraries !== 1 && root.mapZoom < 10; onClicked: root.probe(256 + 64 + root.mapZoom + 1) }
+                            }
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter; y: 54; width: 260; horizontalAlignment: Text.AlignHCenter
+                                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
+                                font.pixelSize: 20; font.bold: root.mapZoom !== 5
+                                color: root.mapZoom === 5 ? root.cSub : root.cText; text: root.zoomText()
+                            }
+                            Row {
+                                objectName: "mapZoomDots"
+                                anchors.horizontalCenter: parent.horizontalCenter; y: 92; spacing: 2
+                                Repeater {
+                                    model: 11
+                                    Item {
+                                        objectName: "mapZoomDot" + index
+                                        width: 22; height: 28
+                                        Rectangle { anchors.centerIn: parent; width: 8; height: 8; radius: 4; color: index === root.mapZoom ? root.cFill : root.cBorder }
+                                        MouseArea { anchors.fill: parent; enabled: root.libraries !== 1; onClicked: root.probe(256 + 64 + index) }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Rectangle {
@@ -883,6 +920,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                             root.probe(256 + 32 + 1)
                             root.probe(256 + 48 + 3)
                             root.probe(256 + 64 + 5)
+                            root.probe(256 + 80 + 2)
                         }
                     }
                 }
@@ -1023,7 +1061,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                         objectName: "tileSwitch"
                         width: (parent.width - 12) / 2; height: 56; radius: 16; color: root.cRowSel; border.color: resizeEnabled ? root.cAccent : root.cBorder; border.width: 1
                         opacity: tileTap.enabled ? 1 : 0.5
-                        Text { x: 16; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 17; color: root.cText; text: "实时磁贴（实验性）" }
+                        Text { x: 16; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 17; color: root.cText; text: "半屏实时画面（实验）" }
                         Rectangle {
                             anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
                             width: 56; height: 32; radius: 16; color: resizeEnabled ? root.cAccent : root.cSwitchOff
@@ -1045,9 +1083,15 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                     }
                 }
                 Text {
+                    id: tileNote
+                    x: 0; anchors.top: extras3.bottom; anchors.topMargin: 10; width: parent.width
+                    wrapMode: Text.WordWrap; font.pixelSize: 14; lineHeight: 1.3; color: root.cSub
+                    text: "开启后，车机主页展开 CarPlay 时可显示半屏实时画面；关闭时显示连接状态卡片。重新连接后生效。"
+                }
+                Text {
                     id: carNormalNote
                     objectName: "carNormalNote"
-                    x: 0; anchors.top: extras3.bottom; anchors.topMargin: 12; width: parent.width
+                    x: 0; anchors.top: tileNote.bottom; anchors.topMargin: 12; width: parent.width
                     wrapMode: Text.WordWrap; font.pixelSize: 14; lineHeight: 1.3; color: root.cSub
                     text: root.carKnown ? "车况正常状态：已记录；之后门窗或胎压偏离时会标出。" : "车况正常状态：未记录。车辆通电、门窗全关且胎压正常时，点上方按钮记录一次。"
                 }
@@ -1189,7 +1233,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
                 visible: root.settingsTab !== 2
                 width: root.settingsTab === 1 ? parent.width - 72 - 120 : parent.width - 72
                 wrapMode: Text.WordWrap; font.pixelSize: 13; lineHeight: 1.3; color: root.cSub
-                text: root.settingsTab === 1 ? "默认使用 960 × 720 和顶部导航提示。分辨率在下次连接生效；地图比例尺命令由手机导航 App 处理。" :
+                text: root.settingsTab === 1 ? "仪表布局、分辨率和显示范围在重新连接后生效。支持地图缩放命令的 App 也可即时调整。" :
                                               "声音输出在下次播放声音时生效；播报时压低幅度立即生效。"
             }
         }

@@ -22,6 +22,9 @@ int main() {
     // Match the V62 instrument geometry by default; a saved smaller profile still wins.
     assert(defaults() && url()==first && width()==960 && of(480)==720 && of(110)==165 && physicalHeight()==124);
     auto safe=safeArea(); assert(safe.x==252 && safe.y==54 && safe.w==456 && safe.h==560);
+    Settings scale; memcpy(scale,now,Count); scale[Zoom]=0;
+    assert(physicalWidth(scale)==198 && physicalHeight(scale)==149 && width(scale)==960 && safeArea(scale).w==456);
+    scale[Zoom]=10; assert(physicalWidth(scale)==132 && physicalHeight(scale)==99 && width(scale)==960);
     assert(set(Size,2) && width()==800 && of(480)==600 && of(110)==138 && physicalHeight()==104);
     read(); safe=safeArea(); assert(safe.x==210 && safe.y==45 && safe.w==380 && safe.h==466 && width()==800);
     assert(set(Size,DefaultSize) && defaults());
@@ -39,7 +42,7 @@ int main() {
     disk[L"\\a\\data\\map-view"]="BBACT"; read(); assert(now[View]==MapOnly && now[Side]==1 && now[Eta]==0 && width()==800 && now[Zoom]==Middle);
     disk[L"\\a\\data\\map-view"]="DABAH"; read(); assert(now[View]==MapWithDirections && now[Side]==Top && width()==640 && now[Zoom]==7);
     // Explicit Auto and 640 x 480 choices saved by this version survive a restart.
-    assert(set(Side,0) && set(Size,0)); read(); assert(now[Side]==0 && width()==640 && disk[L"\\a\\data\\map-view"]=="AABAH2");
+    assert(set(Side,0) && set(Size,0)); read(); assert(now[Side]==0 && width()==640 && disk[L"\\a\\data\\map-view"]=="AABAH2C3");
     disk[L"\\a\\data\\map-view"]="AABAF"; read(); assert(now[Side]==0 && width()==640);
     assert(set(Side,Top) && set(Size,DefaultSize) && defaults());
     // The zoom: nothing before the first picture, then slowly, again in the next session, also when the clock of the radio starts over
@@ -56,9 +59,9 @@ int main() {
     assert(zoomAcknowledged==8 && due(1,34600)==Idle);
     assert(set(Zoom,9) && due(1,35000)==Nearer); zoomStarted(Nearer); zoomTimeout();
     assert(set(Zoom,7) && !due(1,40000) && zoomUnknown);
-    sceneRequested(); assert(!due(1,43000)); sceneResult(false,43000); assert(!due(1,50000));
-    sceneRequested(); sceneResult(true,51000);
-    assert(zoomAcknowledged==Middle && !due(1,56999) && due(1,57000)==Nearer);
+    // Only a new instrument stream or connection resets an uncertain relative scale.
+    assert(!due(1,50000)); restart();
+    assert(zoomAcknowledged==Middle && sent(51000,10000)=="1@0 1@1200 1@2400 2@6000 2@6600 ");
     assert(set(Side,1) && std::string(url()).find("maneuverLayout=leftAligned")!=std::string::npos);
     assert(set(Side,Top) && set(Eta,1) && set(Zoom,7)); restart();
     assert(sent(100,12000)=="1@0 1@1200 1@2400 2@6000 2@6600 ");
@@ -67,10 +70,23 @@ int main() {
     bool reconnect=false;
     assert(readActive(reconnect) && reconnect && width()==960 && now[Zoom]==Middle && sent(13000,3000)=="3@0 3@600 ");
     disk[L"\\a\\data\\map-view"]="BDBAF2";
-    assert(readActive(reconnect) && reconnect && now[View]==MapOnly && width()==960);
+    assert(readActive(reconnect) && reconnect && now[View]==MapWithDirections && now[Eta]==1 && width()==960 && url()==first);
     disk[L"\\a\\data\\map-view"]="";
-    assert(!readActive(reconnect) && now[View]==MapOnly && width()==960);
+    assert(!readActive(reconnect) && now[View]==MapWithDirections && width()==960);
     disk[L"\\a\\data\\map-view"]="ADBAF2"; read();
     assert(now[View]==MapWithDirections && width()==640);
+    assert(now[Song]==SongAlways && set(Song,SongOff)); read();
+    assert(now[Song]==SongOff && disk[L"\\a\\data\\map-view"]=="ADBAF2A3");
+    assert(set(Song,SongChange)); read(); assert(now[Song]==SongChange);
+    assert(set(Size,DefaultSize) && set(Zoom,7)); read(); activate(now); restart();
+    assert(geometryZoom==7 && physicalWidth()==152 && sent(100,10000)=="1@0 1@1200 1@2400 ");
+    // Live changes preserve the advertised geometry and do not open a new scene.
+    disk[L"\\a\\data\\map-view"]="BBAAJ2A3";
+    assert(readActive(reconnect) && reconnect && now[View]==MapWithDirections && now[Eta]==1 && now[Song]==SongOff);
+    Settings advertised; describe(advertised);
+    assert(advertised[Zoom]==7 && physicalWidth(advertised)==152 && width(advertised)==960 && url(advertised)==first);
+    assert(sent(12000,3000)=="2@0 2@600 ");
+    read(); activate(now); restart();
+    assert(now[View]==MapOnly && now[Eta]==0 && geometryZoom==9 && width()==640 && sent(100,10000)=="1@0 1@1200 1@2400 ");
     puts("OK");
 }

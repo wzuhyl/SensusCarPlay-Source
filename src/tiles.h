@@ -15,7 +15,7 @@ static void (*unlock)(const void*),(*ring)(const void*);
 alignas(8) static unsigned mutex[16],bell[16];            // objects of the radio's, with more room than they take
 static volatile unsigned *queue;
 static bool looked,usable;
-static unsigned active=Unknown,media=Unknown,quietSince,turn;
+static unsigned active=Unknown,media=Unknown,quietSince,turn,titles;
 static bool library() {
     HANDLE s=LoadLibraryW(L"NStandardLib.dll"),c=LoadLibraryW(L"coredll.dll");
     HANDLE (*create)(HANDLE,void*,DWORD,DWORD,DWORD,const wchar_t*); void *(*map)(HANDLE,DWORD,DWORD,DWORD,DWORD);
@@ -31,7 +31,7 @@ static bool library() {
     if(!p || p[1]!=Room) { ihu_log(L"[tiles] the radio's events are not there: %u, room %x",(unsigned)there,p ? p[1] : 0); if(!p && h) CloseHandle(h); return false; }
     mutexMake(mutex); signalMake(bell);
     if(!mutexOpen(mutex,L"UI_FUNCDB_QUEUE_SYNC_EVENT") || !signalOpen(bell,L"UI_FUNCDB_CLIENT_EVENTWAIT_NAME",0)) { ihu_log(L"[tiles] no lock, error %u",GetLastError()); return false; }
-    queue=p+1;
+    __atomic_store_n(&queue,p+1,__ATOMIC_RELEASE);
     return true;
 }
 static unsigned put(unsigned *to,const wchar_t *s) {
@@ -69,7 +69,7 @@ static void play(unsigned now) {
     media=now;
     post(L"UpdateSoundStatus",now==Plays || now==Pauses ? now : 0);
     post(L"notifyMediaStatus",now);
-    if(now==Plays || now==Pauses) post(L"notifyDimMediaInfoUpdate",0,Nothing);
+    if((now==Plays || now==Pauses) && !__atomic_load_n(&quiet::silent,__ATOMIC_ACQUIRE)) post(L"notifyDimMediaInfoUpdate",0,Nothing);
 }
 static bool ready() { if(!looked) { looked=true; usable=library(); } return usable; }
 // here: a phone is with us. source: the car's source is CarPlay. music: the phone plays
@@ -84,6 +84,8 @@ static void step(bool here,bool source,bool music) {
     if(turn!=quiet::turn) { turn=quiet::turn; post(L"notifyStatusAreaUpdate",0,Nothing); post(L"NotifyUpdateAppPaneAll",0,Nothing,0,L"FavouriteKey"); }
     if(!here) { play(Gone); post(L"notifyActiveStatus",1); active=1; media=Unknown; return; }
     if(active!=0) { active=0; quietSince=0; post(L"UpdateFunctionAvailability",0,Text,L"IPodOut"); post(L"notifyStatusAreaUpdate",0,Nothing); post(L"notifyActiveStatus",0); }
+    const unsigned next=__atomic_load_n(&quiet::titles,__ATOMIC_ACQUIRE);
+    if(titles!=next) { titles=next; if(!__atomic_load_n(&quiet::silent,__ATOMIC_ACQUIRE) && source) post(L"notifyDimMediaInfoUpdate",0,Nothing); }
     // Between two titles there is no sound for a moment: that is no pause.
     const unsigned t=GetTickCount();
     if(music) quietSince=0; else if(!quietSince) quietSince=t|1;

@@ -22,10 +22,12 @@ static wchar_t base[260];                                 // the folder above th
 #include "service.h"
 #include "programs.h"
 #include "quiet.h"
+#include "title.h"
 #include "fourth.h"
 #include "route.h"
 #include "wheel.h"
 #include "present.h"
+#include "under.h"
 #include "choice.h"
 #include "field.h"
 #include "places.h"
@@ -157,7 +159,7 @@ static int work(bool byRadio) {
       DeleteFileW(file); }
     ihu_log_to_file(file);
     begun=GetTickCount();
-    ihu_log(L"[receiver] " APP_PREFIX_W L" 1.0.34-vocarplay-beta1%s, %u s after the radio",byRadio ? L", started by the radio" : L"",begun/1000);
+    ihu_log(L"[receiver] " APP_PREFIX_W L" 1.0.34-vocarplay-beta2%s, %u s after the radio",byRadio ? L", started by the radio" : L"",begun/1000);
     static const wchar_t *const reports[]={L"odbiornik.txt",L"odbiornik-1.txt",L"odbiornik-2.txt",L"odbiornik-3.txt"};
     live::begin(base,reports,4,0);
     source::repair(base);                                 // a wireless test cut short may have left the car's internet switched; put it back
@@ -197,6 +199,10 @@ static int work(bool byRadio) {
     if(!startCancelled) {
         plane::begin(base);
         cluster::home=base;
+        cluster::read();
+        __atomic_store_n(&quiet::silent,cluster::now[cluster::Song]==cluster::SongOff,__ATOMIC_RELEASE);
+        __atomic_store_n(&under::mode,(unsigned)cluster::now[cluster::Song],__ATOMIC_RELEASE);
+        title::begin(base); quiet::also=title::step; quiet::restoreAlso=title::release; quiet::crashAlso=title::crash;
         release::begin(base);
         fourth::begin(base); reopen::opens=fourth::opened; reopen::reload=fourth::reload; present::fourthTile=fourth::step; present::mediaTile=&fourth::media; present::ourNumber=&fourth::mine; present::list=[](bool here,unsigned window,bool seen) { field::step(); choice::step(here,window,seen); }; wheel::also=choice::listen; choice::begin(base);
     }
@@ -240,6 +246,8 @@ static int work(bool byRadio) {
         // On the cable the phone is looked for in Bonjour, without it among the guests of the hotspot.
         for(int i=0;i<4;i++) if(!(thread[i]=CreateThread(0,0,!i && sock::four ? call::run : work[i],0,0,0))) ihu_log(L"[receiver] no thread %d, error %u",i,GetLastError());
         HANDLE way=CreateThread(0,0,route::run,0,0,0),listen=CreateThread(0,0,wheel::run,0,0,0),told=CreateThread(0,0,present::run,0,0,0);
+        HANDLE below=CreateThread(0,0,under::run,0,0,0);
+        if(!below) ihu_log(L"[under] no thread, error %u",GetLastError());
         bool had=false; unsigned goneAt=0;            // a live session was seen, and when the phone went
         while(!shared::stopRequested() && !ending) {
             if(GetTickCount()-looked>1000) {
@@ -252,7 +260,11 @@ static int work(bool byRadio) {
             const unsigned t=GetTickCount();
             finder::joined=session::lines[0].line!=sock::None || session::lines[1].line!=sock::None || session::lines[2].line!=sock::None;
             if(sock::four) { const unsigned far=shared::area->blue.step; status.shown=far>=2; status.phone=far>=3; status.asked=status.joined ? 200 : 0; }
-            quiet::wanted=finder::joined || status.now; quiet::shown=status.now;
+            quiet::wanted=finder::joined || status.now;
+            __atomic_store_n(&quiet::connection,status.session,__ATOMIC_RELEASE);
+            __atomic_store_n(&quiet::shown,(int)status.now,__ATOMIC_RELEASE);
+            __atomic_store_n(&quiet::silent,cluster::now[cluster::Song]==cluster::SongOff,__ATOMIC_RELEASE);
+            __atomic_store_n(&under::mode,(unsigned)cluster::now[cluster::Song],__ATOMIC_RELEASE);
             present::wanted=status.now; present::source=(quiet::source&255)==route::CarPlay; present::music=shared::area->sound[0].on && shared::area->sound[0].kind==1;
             // The phone has come, and not only after a short break. Never pull the app forward by itself:
             // the driver may have gone Home or opened another app.
@@ -281,7 +293,8 @@ static int work(bool byRadio) {
         }
         if(!leave) ihu_log(L"[receiver] stopped by the %s",ending ? L"radio" : L"app");
         shared::requestStop();
-        finder::stop=call::stop=over=1; route::over=1; quiet::wanted=quiet::shown=0; wheel::over=present::over=1; present::wanted=0;
+        finder::stop=call::stop=over=1; route::over=1; quiet::wanted=0; __atomic_store_n(&quiet::shown,0,__ATOMIC_RELEASE); wheel::over=present::over=1; present::wanted=0;
+        __atomic_store_n(&under::over,1,__ATOMIC_RELEASE);
         plane::stop=1;
         if(!dim::finished) dim::finished=1;
         stoppingStatus(false);
@@ -295,6 +308,7 @@ static int work(bool byRadio) {
         drainAudio();
         worker::join(way,L"audio source",stoppingStatus);
         worker::join(listen,L"wheel",stoppingStatus);
+        worker::join(below,L"instrument music display",stoppingStatus);
         worker::join(told,L"HMI",stoppingStatus);
         worker::join(thread[1],L"map decoder",stoppingStatus);
         worker::join(thread[0],L"phone discovery",stoppingStatus);

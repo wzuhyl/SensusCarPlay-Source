@@ -22,7 +22,8 @@ run() {
     if [ "$n" = voice-nav ]; then limit=120; fi
     perl -e 'alarm shift @ARGV; exec @ARGV' "$limit" "$@" > "$T/$n.out" 2>&1 & names+=("$n"); ids+=($!)
 }
-for n in voice plane quiet route wheel decoder bluetooth names dns full fourth choice home boot live car carlife cluster night; do run $n "$T/$n"; done
+for n in voice plane quiet route wheel decoder bluetooth names dns full fourth choice home boot live car carlife cluster night title under; do run $n "$T/$n"; done
+run thumb "$P" tests/thumb.py "$T/thumb" "$T"
 run voice-lent "$T/voice" lent
 run voice-media "$T/voice" media
 run voice-notice "$T/voice" notice
