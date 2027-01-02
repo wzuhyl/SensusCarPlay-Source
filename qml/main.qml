@@ -146,7 +146,7 @@ property string aoaNoteText: running===1 || blue===1 ? "AOA / CarLife 测试：�
     property int knocks: 0
     property int far: 0
     property bool eng: false               // 工程模式（隐藏入口：轻点右下角版本号 5 次）
-    property string versionText: "1.0.34-vocarplay-beta5"
+    property string versionText: "1.0.34-vocarplay-beta6"
     property string blueGuide: "无线测试："+(blue===1 ?
         (now ? (mainPictures ? "成功，CarPlay 已在无数据线的情况下运行。" : "iPhone 已连接，等待画面。") : live ? "iPhone 断开了，可能稍后回来。" : joined ? "iPhone 已通过 Wi-Fi 连上，请解锁并允许 CarPlay。" :
          blueStep<2 ? "正在启动。" : blueStep===2 ? "请在 iPhone 上关闭再打开蓝牙。一分钟内没有反应的话，在 iPhone 上删除这台车并重新配对。" :

@@ -1,7 +1,7 @@
 """Generate the launcher icons and the static device illustration for Qt Quick 2.0."""
 from pathlib import Path
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 
 
 def gradient(x, y, w, h, *colors):
@@ -16,39 +16,81 @@ def rounded(p, x, y, w, h, radius, brush):
     p.drawRoundedRect(QRectF(x, y, w, h), radius, radius)
 
 
+def polygon(points):
+    path = QPainterPath(QPointF(*points[0]))
+    for x, y in points[1:]:
+        path.lineTo(x, y)
+    path.closeSubpath()
+    return path
+
+
+def panel(x, y, w, h, corner):
+    return polygon([(x + corner, y), (x + w - corner, y), (x + w, y + corner),
+                    (x + w, y + h - corner), (x + w - corner, y + h),
+                    (x + corner, y + h), (x, y + h - corner), (x, y + corner)])
+
+
 def wallpaper(p, x, y, w, h, radius):
     p.save()
     frame = QPainterPath()
     frame.addRoundedRect(QRectF(x, y, w, h), radius, radius)
     p.setClipPath(frame)
     p.translate(x, y)
-    p.scale(w/100, h/100)
-    p.fillRect(QRectF(0, 0, 100, 100), gradient(0, 0, 100, 100, '#1d5055', '#10333c', '#091c29'))
-    light = QRadialGradient(QPointF(77, 10), 87)
-    light.setColorAt(0, QColor('#8045a89d'))
-    light.setColorAt(1, QColor('#0045a89d'))
-    p.fillRect(QRectF(0, 0, 100, 100), light)
+    p.scale(w / 100, h / 100)
+    p.fillRect(QRectF(0, 0, 100, 100), gradient(0, 0, 100, 100, '#15283c', '#071523', '#030913'))
+    glow = QRadialGradient(QPointF(57, 44), 58)
+    glow.setColorAt(0, QColor('#802b668e'))
+    glow.setColorAt(0.52, QColor('#3a154769'))
+    glow.setColorAt(1, QColor('#00154769'))
+    p.fillRect(QRectF(0, 0, 100, 100), glow)
+
+    # A restrained inset bezel reflects the edge of an illuminated display.
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    edge = gradient(0, 0, 100, 100, '#8d427a9a', '#303e6886', '#50506591')
+    p.setPen(QPen(QBrush(edge), 1.0))
+    inset_radius = max(0, min(24, radius * 100 / min(w, h)) - 1.3)
+    p.drawRoundedRect(QRectF(1.25, 1.25, 97.5, 97.5), inset_radius, inset_radius)
     p.restore()
 
 
 def mark(p, x, y, scale):
-    """Two V-shaped road lines and a round destination form the VoCarplay mark."""
+    """Two overlapping displays with a map location pointer."""
     p.save()
     p.translate(x, y)
     p.scale(scale, scale)
-    outer = QPainterPath(QPointF(-30, -22))
-    outer.lineTo(-4, 22)
-    outer.quadTo(0, 29, 4, 22)
-    outer.lineTo(30, -22)
-    inner = QPainterPath(QPointF(-15, -22))
-    inner.lineTo(-2.5, -1)
-    inner.quadTo(0, 3, 2.5, -1)
-    inner.lineTo(15, -22)
-    p.strokePath(outer, QPen(QColor('#f0fbfa'), 10, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    p.strokePath(inner, QPen(QColor('#6cebd1'), 8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    p.setPen(QPen(QColor('#6cebd1'), 3))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawEllipse(QPointF(0, -22), 3.5, 3.5)
+    p.setPen(Qt.PenStyle.NoPen)
+
+    # The offset lets both display silhouettes remain legible on a small launcher icon.
+    rear = panel(-16, -34, 54, 48, 7)
+    rear_border = gradient(-16, -34, 54, 48, '#72fff5', '#13c9ec', '#235cf5')
+    p.fillPath(rear, gradient(-16, -34, 54, 48, '#13384d', '#061623'))
+    p.strokePath(rear, QPen(QBrush(rear_border), 4.1, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
+
+    p.setPen(QPen(QColor('#83b9f3ff'), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(8, -24), QPointF(19, -24))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor('#75f9ff'))
+    p.drawEllipse(QPointF(27, -24), 1.8, 1.8)
+
+    front = panel(-38, -19, 64, 58, 8)
+    p.save()
+    p.translate(0, 1.5)
+    p.fillPath(front, QColor('#a0020914'))
+    p.restore()
+    p.fillPath(front, gradient(-38, -19, 64, 58, '#112a40', '#071322'))
+    front_border = gradient(-38, -19, 64, 58, '#effcff', '#78deff', '#2782ff')
+    p.strokePath(front, QPen(QBrush(front_border), 4.7, Qt.PenStyle.SolidLine,
+                             Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
+
+    pointer = polygon([(9, -9), (5, 27), (-5, 15), (-20, 10)])
+    p.save()
+    p.translate(0, 1.0)
+    p.fillPath(pointer, QColor('#b0000713'))
+    p.restore()
+    p.fillPath(pointer, gradient(-20, -9, 29, 36, '#e9fdff', '#84f2ff', '#14b9f9'))
+    face = polygon([(9, -9), (5, 27), (-5, 15)])
+    p.fillPath(face, gradient(9, -9, -12, 36, '#55eaff', '#0bb7fc', '#3266ff'))
     p.restore()
 
 

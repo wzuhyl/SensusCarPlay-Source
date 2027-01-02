@@ -4,10 +4,11 @@
 
 ## 版本号
 
-* 当前源码构建版本为 `83` / `1.0.34-vocarplay-beta5`，`31667039` 部署型 VBF 外壳字母为 `DV`。应用版本读取 `app.conf`，VBF 字母读取 `tools/vbf-version.conf`。手动改包自用时需要保持字母递增。Homebrew 仓库安装不检查该字母。
+* 当前源码构建版本为 `84` / `1.0.34-vocarplay-beta6`，`31667039` 部署型 VBF 外壳字母为 `DW`。应用版本读取 `app.conf`，VBF 字母读取 `tools/vbf-version.conf`。手动改包自用时需要保持字母递增。Homebrew 仓库安装不检查该字母。
 
 | VoCarplay 版本 | 应用版本 | 31667039 字母 |
 |---|---|---|
+| `1.0.34-vocarplay-beta6` | `84` | `DW` |
 | `1.0.34-vocarplay-beta5` | `83` | `DV` |
 | `1.0.34-vocarplay-beta4` | `82` | `DU` |
 | `1.0.34-vocarplay-beta3` | `81` | `DT` |
